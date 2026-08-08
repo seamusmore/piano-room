@@ -1,0 +1,297 @@
+"""
+api_handler.py — HTTP API 端点
+===============================
+
+职责: 接收大脑（Hermes Agent / 插件）的 HTTP 控制指令。
+
+端点列表:
+  POST /start_stream  → 开启流模式，传入首个乐段
+  POST /phrase        → 推送下一个乐段
+  POST /close_stream  → 收尾
+  POST /pause         → 暂停
+  POST /stop          → 立即停止
+  POST /reconfig      → 动态调整参数
+  GET  /status        → 查询状态
+  GET  /health        → 健康检查
+
+请求/响应格式请参考方案文档 §三。
+"""
+
+import json
+import asyncio
+from aiohttp import web
+from typing import Optional
+
+
+class ApiHandler:
+    """HTTP API 端点处理器"""
+
+    # 当前演奏状态
+    class _State:
+        state: str = "idle"          # idle | streaming | paused
+        session_id: Optional[str] = None
+        personality_params: dict = {}
+        development_map: Optional[dict] = None
+
+    def __init__(self, scheduler, interpreter, personality, composer, ws_manager,
+                 midi_parser=None, chord_theory=None):
+        self.scheduler = scheduler
+        self.interpreter = interpreter
+        self.personality = personality
+        self.composer = composer
+        self.ws_manager = ws_manager
+        self.midi_parser = midi_parser
+        self.chord_theory = chord_theory
+        self._state = self._State()
+
+    # ========== 流模式 API ==========
+
+    # ---------- helper ----------
+
+    def _dicts_to_events(self, raw: list) -> list:
+        """JSON dict 列表 → NoteEvent 列表"""
+        from scheduler import NoteEvent
+        events = []
+        for e in raw:
+            ev = NoteEvent(
+                type=e.get("type", "note_on"),
+                pitch=e.get("pitch", 60),
+                velocity=e.get("velocity", 64),
+                time_ms=e.get("time_ms", 0),
+                duration_ms=e.get("duration_ms", 500),
+            )
+            events.append(ev)
+        return events
+
+    async def handle_start_stream(self, request: web.Request):
+        """
+        POST /start_stream
+        请求: {
+          "seed_phrase": [NoteEvent...],
+          "personality_params": {...},
+          "development_map": {...}    // 可选，即兴时传入
+        }
+        响应: {"status": "streaming", "session_id": "..."}
+        """
+        body = await request.json()
+
+        # 1. 存全局状态
+        self._state.personality_params = body.get("personality_params", {})
+        self._state.development_map = body.get("development_map")
+
+        # 2. 渲染种子乐段（dict → NoteEvent）
+        raw_seed = body["seed_phrase"]
+        seed_events = self._dicts_to_events(raw_seed)
+        rendered = self.interpreter.render(
+            seed_events,
+            personality=self.personality,
+            interpretation_map=body.get("interpretation_map"),
+        )
+
+        # 3. 拿到浏览器 WS session_id
+        ws_sid = self.ws_manager.first_session_id
+        if not ws_sid:
+            return web.json_response(
+                {"status": "error", "message": "浏览器还没连上来哦～先打开页面"},
+                status=400,
+            )
+
+        # 4. 起流模式，传给调度器
+        sid = await self.scheduler.start_stream(
+            rendered,
+            self.ws_manager,
+            personality=self.personality,
+            session_id=ws_sid,
+        )
+
+        self._state.state = "streaming"
+        self._state.session_id = sid
+
+        return web.json_response({
+            "status": "streaming",
+            "session_id": sid,
+        })
+
+    async def handle_phrase(self, request: web.Request):
+        """
+        POST /phrase
+        请求: {"events": [NoteEvent...]}
+        响应: {"status": "buffered", "queue_depth": 1|2}
+        """
+        body = await request.json()
+        raw_events = body["events"]
+        events = self._dicts_to_events(raw_events)
+
+        rendered = self.interpreter.render(
+            events,
+            personality=self.personality,
+        )
+
+        depth = await self.scheduler.feed_phrase(rendered)
+
+        return web.json_response({
+            "status": "buffered",
+            "queue_depth": depth,
+        })
+
+    async def handle_close_stream(self, request: web.Request):
+        """
+        POST /close_stream
+        响应: {"status": "closed"}
+        """
+        await self.scheduler.close_stream()
+
+        self._state.state = "idle"
+        self._state.session_id = None
+
+        return web.json_response({"status": "closed"})
+
+    # ========== 控制指令 ==========
+
+    async def handle_pause(self, request: web.Request):
+        await self.scheduler.pause()
+        self._state.state = "paused"
+        return web.json_response({"status": "paused"})
+
+    async def handle_stop(self, request: web.Request):
+        await self.scheduler.stop()
+        self._state.state = "idle"
+        return web.json_response({"status": "stopped"})
+
+    async def handle_reconfig(self, request: web.Request):
+        """
+        POST /reconfig
+        请求: {"tempo": 90, "dynamics": "ff", ...}
+        响应: {"status": "reconfigured"}
+        """
+        body = await request.json()
+        if "tempo" in body:
+            self._state.personality_params["base_tempo"] = body["tempo"]
+        if "dynamics" in body:
+            self._state.personality_params["dynamics"] = body["dynamics"]
+        # TODO: flash model 补充其他参数更新逻辑
+
+        return web.json_response({"status": "reconfigured"})
+
+    async def handle_status(self, request: web.Request):
+        """
+        GET /status
+        响应: {
+          "state": "streaming|paused|idle",
+          "buffer_level": 0|1|2,
+          "ws_connected": true|false
+        }
+        """
+        return web.json_response({
+            "state": self._state.state,
+            "buffer_level": self.scheduler.buffer_level,
+            "ws_connected": self.ws_manager.active_count > 0,
+        })
+
+    async def handle_health(self, request: web.Request):
+        return web.json_response({"ok": True})
+
+    async def handle_play_events(self, request: web.Request):
+        """
+        POST /api/play_events
+        请求: {
+          "events": [{"type":"note_on","pitch":60,"velocity":80,"time_ms":0,"duration_ms":500}, ...],
+          "session_id": "..."  // 可选，默认取第一个活跃 WS
+        }
+        响应: {"status": "streaming", "session_id": "...", "notes": N}
+        """
+        body = await request.json()
+        raw = body["events"]
+
+        sid = body.get("session_id") or self.ws_manager.first_session_id
+        if not sid:
+            return web.json_response(
+                {"status": "error", "message": "浏览器没连上来"},
+                status=400,
+            )
+
+        # 转成 NoteEvent
+        from scheduler import NoteEvent
+        events = []
+        for e in raw:
+            ev = NoteEvent(
+                type=e.get("type", "note_on"),
+                pitch=e.get("pitch", 60),
+                velocity=e.get("velocity", 64),
+                time_ms=e.get("time_ms", 0),
+                duration_ms=e.get("duration_ms", 500),
+            )
+            events.append(ev)
+
+        # 渲染 + 推送
+        rendered = self.interpreter.render(events, self.personality)
+
+        if self._state.state == "streaming":
+            await self.scheduler.stop()
+
+        session_id = await self.scheduler.start_stream(
+            rendered, self.ws_manager, self.personality, session_id=sid,
+        )
+        self._state.state = "streaming"
+        self._state.session_id = session_id
+
+        return web.json_response({
+            "status": "streaming",
+            "session_id": session_id,
+            "notes": len(events),
+        })
+
+    async def handle_test(self, request: web.Request):
+        """
+        POST /api/test — 冒烟测试: 用 composer 生成一段即兴，推给浏览器
+        """
+        # 生成种子动机
+        seed = {
+            "notes": [
+                {"pitch": 60, "duration": "♩", "velocity": 65},
+                {"pitch": 63, "duration": "♩", "velocity": 60},
+                {"pitch": 67, "duration": "♪.", "velocity": 70},
+                {"pitch": 68, "duration": "♪", "velocity": 55},
+                {"pitch": 67, "duration": "♩", "velocity": 62},
+                {"pitch": 63, "duration": "♩", "velocity": 58},
+                {"pitch": 60, "duration": "𝄐", "velocity": 55},
+            ],
+            "character": "下行小调音阶，忧伤"
+        }
+        dev_map = {
+            "sections": [
+                {"name": "A",  "bars": 4, "key": "Cm"},
+                {"name": "A'", "bars": 4, "key": "Eb"},
+                {"name": "B",  "bars": 4, "key": "Cm"},
+                {"name": "coda", "bars": 2, "key": "Cm"},
+            ]
+        }
+
+        self.composer.set_seed(seed, dev_map)
+        events = self.composer.generate_section(0)
+
+        # 拿到浏览器 WS session_id，否则事件推不出去
+        sid = self.ws_manager.first_session_id
+        if not sid:
+            return web.json_response(
+                {"status": "error", "message": "浏览器还没连上来哦～先打开页面"},
+                status=400,
+            )
+
+        # 如果上次流还在跑，先停掉
+        if self._state.state == "streaming":
+            await self.scheduler.stop()
+
+        rendered = self.interpreter.render(events, self.personality)
+        session_id = await self.scheduler.start_stream(
+            rendered, self.ws_manager, self.personality, session_id=sid,
+        )
+
+        self._state.state = "streaming"
+        self._state.session_id = sid
+
+        return web.json_response({
+            "status": "streaming",
+            "notes": len(events),
+            "session_id": sid,
+        })

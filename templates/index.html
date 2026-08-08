@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🎹 露娜钢琴房</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a0f;
+    color: #c0c0c0;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    padding: 2rem;
+  }
+  .status-row { display: flex; align-items: center; gap: 1rem; margin-bottom: 0.5rem; }
+  .status { font-size: 2rem; }
+  .dot { font-size: 1.2rem; margin-right: 0.3rem; }
+  .connected .dot { color: #4ade80; }
+  .disconnected .dot { color: #ef4444; }
+  .connecting .dot { color: #facc15; animation: blink 0.6s infinite alternate; }
+  @keyframes blink { from { opacity: 1; } to { opacity: 0.2; } }
+  .info { font-size: 0.8rem; color: #555; margin-bottom: 1.5rem; text-align: center; max-width: 400px; }
+  .btn {
+    background: #1a1a2e; color: #60a5fa; border: 1px solid #333;
+    padding: 0.5rem 1.5rem; border-radius: 6px; cursor: pointer;
+    font-size: 0.9rem; margin-bottom: 1.5rem; transition: all 0.2s;
+  }
+  .btn:hover { background: #252540; border-color: #60a5fa; }
+  .keys { display: flex; gap: 2px; margin-top: 0.5rem; }
+  .key {
+    width: 38px; height: 110px; border-radius: 0 0 4px 4px;
+    background: #f0f0f0; border: 1px solid #333; transition: background 0.05s;
+  }
+  .key.black {
+    width: 26px; height: 70px; background: #1a1a1a;
+    margin: 0 -13px; z-index: 1; border-radius: 0 0 3px 3px;
+  }
+  .key.active { background: #60a5fa; box-shadow: 0 0 14px #60a5fa66; }
+  .key.black.active { background: #3b82f6; }
+  .log {
+    font-size: 0.7rem; color: #444; margin-top: 1rem;
+    max-height: 80px; overflow-y: auto; width: 360px; text-align: left;
+  }
+</style>
+</head>
+<body>
+
+<div class="status-row">
+  <div class="status" id="status">
+    <span class="dot">●</span>
+    <span id="stateText">启动中...</span>
+  </div>
+</div>
+
+<div class="info" id="info"></div>
+
+<button class="btn" id="btnTest" onclick="doTest()">🔊 测试: 弹一段即兴</button>
+
+<div class="keys" id="piano"></div>
+<div class="log" id="log"></div>
+
+<script src="https://unpkg.com/tone@15.0.4/build/Tone.js"></script>
+<script>
+// ============================================================
+// 露娜钢琴房 — 浏览器端（钢琴·乐器）
+// 职责: WebSocket 收音符事件 → Tone.js 实时发声
+// 打开方式: http://localhost:8767/ （不是 ws://）
+// ============================================================
+
+const WS_URL = `ws://${location.host}/ws`;
+const API_URL = `http://${location.host}/api`;
+
+let ws = null;
+let synth = null;
+let activeNotes = {};
+const PIANO_START = 48, PIANO_END = 84;
+const BLACK_KEYS = new Set([1, 3, 6, 8, 10]);
+
+// ---------- 日志 ----------
+function log(msg) {
+  const el = document.getElementById('log');
+  const t = new Date().toLocaleTimeString();
+  el.innerHTML += `<div>${t} ${msg}</div>`;
+  el.scrollTop = el.scrollHeight;
+}
+
+// ---------- 状态显示 ----------
+function setStatus(cls, msg, info) {
+  document.getElementById('status').className = cls;
+  document.getElementById('stateText').textContent = msg;
+  document.getElementById('info').textContent = info || '';
+}
+
+// ---------- 钢琴键盘 ----------
+function buildPiano() {
+  const c = document.getElementById('piano');
+  for (let m = PIANO_START; m <= PIANO_END; m++) {
+    const d = document.createElement('div');
+    d.className = `key ${BLACK_KEYS.has(m % 12) ? 'black' : 'white'}`;
+    d.dataset.midi = m;
+    c.appendChild(d);
+  }
+}
+
+function highlightKey(midi, on) {
+  const el = document.querySelector(`.key[data-midi="${midi}"]`);
+  if (el) el.classList.toggle('active', on);
+}
+
+// ---------- Tone.js ----------
+async function initSynth() {
+  // Salamander Grand Piano 采样 — 真钢琴录制
+  synth = new Tone.Sampler({
+    urls: {
+      'A0': 'A0.mp3', 'C1': 'C1.mp3', 'D#1': 'Ds1.mp3',
+      'F#1': 'Fs1.mp3', 'A1': 'A1.mp3', 'C2': 'C2.mp3',
+      'D#2': 'Ds2.mp3', 'F#2': 'Fs2.mp3', 'A2': 'A2.mp3',
+      'C3': 'C3.mp3', 'D#3': 'Ds3.mp3', 'F#3': 'Fs3.mp3',
+      'A3': 'A3.mp3', 'C4': 'C4.mp3', 'D#4': 'Ds4.mp3',
+      'F#4': 'Fs4.mp3', 'A4': 'A4.mp3', 'C5': 'C5.mp3',
+      'D#5': 'Ds5.mp3', 'F#5': 'Fs5.mp3', 'A5': 'A5.mp3',
+      'C6': 'C6.mp3', 'D#6': 'Ds6.mp3', 'F#6': 'Fs6.mp3',
+      'A6': 'A6.mp3', 'C7': 'C7.mp3', 'D#7': 'Ds7.mp3',
+      'F#7': 'Fs7.mp3', 'A7': 'A7.mp3', 'C8': 'C8.mp3',
+    },
+    baseUrl: '/samples/',
+  }).toDestination();
+  synth.volume.value = -3;
+  log('🎹 钢琴采样加载中...');
+}
+
+// ---------- WebSocket ----------
+function connect() {
+  setStatus('connecting', '连接中...', `正在连 ${WS_URL}`);
+
+  ws = new WebSocket(WS_URL);
+  ws.onopen = () => {
+    setStatus('connected', '已连接 🎹', '等待露娜弹奏...');
+    log('✅ WS 已连接');
+  };
+  ws.onmessage = (e) => handleEvent(JSON.parse(e.data));
+  ws.onclose = () => {
+    setStatus('disconnected', '已断开', '刷新页面重连');
+    releaseAll();
+    log('❌ WS 断开');
+  };
+  ws.onerror = () => {
+    setStatus('disconnected', '连接失败', '检查服务是否运行');
+    log('❌ WS 错误');
+  };
+}
+
+// ---------- 事件处理 ----------
+let _evtCount = 0;
+function handleEvent(data) {
+  _evtCount++;
+  if (_evtCount <= 5) log(`📩 WS: ${data.t} n=${data.n} v=${data.v}`);
+
+  switch (data.t) {
+    case 'on':  noteOn(data.n, data.v || 80); break;
+    case 'off': noteOff(data.n); break;
+    case 'end':
+      releaseAll();
+      setStatus('connected', '演奏结束 🌙', `共 ${_evtCount} 个事件`);
+      log(`🎵 演奏结束 (${_evtCount}事件)`);
+      break;
+    case 'pause': releaseAll(); setStatus('connected', '已暂停 ⏸', ''); break;
+    case 'resume': setStatus('connected', '继续 🎹', ''); break;
+    default: log(`❓ 未知事件: ${data.t}`);
+  }
+}
+
+function noteOn(pitch, velocity) {
+  if (!synth) { log('⚠️ synth 未就绪，音符丢弃'); return; }
+  synth.triggerAttack(Tone.Frequency(pitch, 'midi').toFrequency(), Tone.now(), velocity / 127);
+  activeNotes[pitch] = true;
+  highlightKey(pitch, true);
+}
+
+function noteOff(pitch) {
+  if (!synth) return;
+  synth.triggerRelease(Tone.Frequency(pitch, 'midi').toFrequency());
+  delete activeNotes[pitch];
+  highlightKey(pitch, false);
+}
+
+function releaseAll() {
+  if (!synth) return;
+  synth.releaseAll();
+  for (const p of Object.keys(activeNotes)) highlightKey(Number(p), false);
+  activeNotes = {};
+}
+
+// ---------- 测试 ----------
+let _audioReady = false;
+
+async function ensureAudio() {
+  if (_audioReady) return;
+  await Tone.start();
+  await initSynth();
+  _audioReady = true;
+}
+
+async function doTest() {
+  // 首次点击 → 初始化音频（拿到用户手势，不被 Chrome 拦）
+  if (!_audioReady) {
+    log('🔓 初始化音频...');
+    await ensureAudio();
+    log('🎹 合成器就绪');
+  }
+
+  log('🔊 触发即兴测试...');
+  try {
+    const r = await fetch(`${API_URL}/test`, { method: 'POST' });
+    const d = await r.json();
+    if (r.ok) {
+      log(`✅ 已生成 ${d.notes} 个音符事件`);
+    } else {
+      log(`⚠️ ${d.message || '请求失败'}`);
+    }
+  } catch (e) {
+    log(`❌ 测试失败: ${e.message}`);
+  }
+}
+
+// ---------- 启动 ----------
+(async () => {
+  buildPiano();
+  connect();
+  // 合成器可在 AudioContext 挂起时创建，有声音先创建好
+  try {
+    await initSynth();
+    await Tone.start();
+  } catch (_) {
+    // AudioContext 被浏览器拦截，点击测试按钮时 ensureAudio 会解锁
+  }
+})();
+</script>
+</body>
+</html>

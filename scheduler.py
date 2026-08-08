@@ -41,6 +41,8 @@ class NoteEvent:
         if self.type == "note_on":
             d["v"] = self.velocity
             d["d"] = self.duration_ms
+        if self.type == "pedal":
+            d["v"] = 1 if self.velocity > 0 else 0
         return d
 
 

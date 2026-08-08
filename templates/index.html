@@ -78,6 +78,8 @@ const API_URL = `http://${location.host}/api`;
 let ws = null;
 let synth = null;
 let activeNotes = {};
+const sustainedNotes = new Set();  // 被踏板延持的音符
+let sustainPedal = false;
 const PIANO_START = 48, PIANO_END = 84;
 const BLACK_KEYS = new Set([1, 3, 6, 8, 10]);
 
@@ -113,25 +115,37 @@ function highlightKey(midi, on) {
 }
 
 // ---------- Tone.js ----------
+let reverb = null;
+
 async function initSynth() {
   // Salamander Grand Piano 采样 — 真钢琴录制
+  // 27个采样文件，缺失的音高由 Tone.Sampler 自动插值
   synth = new Tone.Sampler({
     urls: {
       'A0': 'A0.mp3', 'C1': 'C1.mp3', 'D#1': 'Ds1.mp3',
       'F#1': 'Fs1.mp3', 'A1': 'A1.mp3', 'C2': 'C2.mp3',
-      'D#2': 'Ds2.mp3', 'F#2': 'Fs2.mp3', 'A2': 'A2.mp3',
+      'D#2': 'Ds2.mp3', 'F#2': 'Fs2.mp3',
       'C3': 'C3.mp3', 'D#3': 'Ds3.mp3', 'F#3': 'Fs3.mp3',
       'A3': 'A3.mp3', 'C4': 'C4.mp3', 'D#4': 'Ds4.mp3',
       'F#4': 'Fs4.mp3', 'A4': 'A4.mp3', 'C5': 'C5.mp3',
       'D#5': 'Ds5.mp3', 'F#5': 'Fs5.mp3', 'A5': 'A5.mp3',
       'C6': 'C6.mp3', 'D#6': 'Ds6.mp3', 'F#6': 'Fs6.mp3',
-      'A6': 'A6.mp3', 'C7': 'C7.mp3', 'D#7': 'Ds7.mp3',
-      'F#7': 'Fs7.mp3', 'A7': 'A7.mp3', 'C8': 'C8.mp3',
+      'A6': 'A6.mp3', 'C7': 'C7.mp3',
+      'F#7': 'Fs7.mp3', 'A7': 'A7.mp3',
     },
     baseUrl: '/samples/',
-  }).toDestination();
+    release: 1.2,  // release 时间 1.2 秒 — 模拟真钢琴自然衰减
+  });
+
+  // 混响效果链：Sampler → Reverb → Destination
+  reverb = new Tone.Reverb({
+    decay: 2.5,       // 混响衰减 2.5 秒
+    preDelay: 0.01,   // 预延迟 10ms
+    wet: 0.25,        // 混响占比 25%
+  });
+  synth.chain(reverb, Tone.getDestination());
   synth.volume.value = -3;
-  log('🎹 钢琴采样加载中...');
+  log('🎹 钢琴采样加载中...（含混响 + 延音踏板）');
 }
 
 // ---------- WebSocket ----------
@@ -164,6 +178,7 @@ function handleEvent(data) {
   switch (data.t) {
     case 'on':  noteOn(data.n, data.v || 80); break;
     case 'off': noteOff(data.n); break;
+    case 'pedal': setSustainPedal(data.v === 1); break;
     case 'end':
       releaseAll();
       setStatus('connected', '演奏结束 🌙', `共 ${_evtCount} 个事件`);
@@ -175,23 +190,63 @@ function handleEvent(data) {
   }
 }
 
+// activeNotes[pitch] = { time: 音符触发时间, velocity: 力度 }
+// sustainedNotes: 被踏板延持的音符集合
+
 function noteOn(pitch, velocity) {
   if (!synth) { log('⚠️ synth 未就绪，音符丢弃'); return; }
-  synth.triggerAttack(Tone.Frequency(pitch, 'midi').toFrequency(), Tone.now(), velocity / 127);
-  activeNotes[pitch] = true;
+  const freq = Tone.Frequency(pitch, 'midi').toFrequency();
+  const now = Tone.now();
+  const vel = velocity / 127;
+
+  // 如果同一音高已在响，先释放旧的再触发（避免叠加失真）
+  if (activeNotes[pitch]) {
+    synth.triggerRelease(freq, now);
+  }
+
+  synth.triggerAttack(freq, now, vel);
+  activeNotes[pitch] = { time: now, velocity: vel };
   highlightKey(pitch, true);
 }
 
 function noteOff(pitch) {
   if (!synth) return;
-  synth.triggerRelease(Tone.Frequency(pitch, 'midi').toFrequency());
+  if (!activeNotes[pitch]) return;
+
+  // 踏板踩着 → 不释放，音继续延持
+  if (sustainPedal) {
+    sustainedNotes.add(pitch);
+    highlightKey(pitch, false);  // 键盘视觉抬起，但音还在响
+    return;
+  }
+
+  // 正常释放 — release=1.2s 让音符自然衰减
+  const freq = Tone.Frequency(pitch, 'midi').toFrequency();
+  synth.triggerRelease(freq, Tone.now());
   delete activeNotes[pitch];
   highlightKey(pitch, false);
+}
+
+function setSustainPedal(on) {
+  sustainPedal = on;
+  if (!on) {
+    // 踏板松开 → 释放所有被延持的音符
+    for (const pitch of sustainedNotes) {
+      if (activeNotes[pitch]) {
+        const freq = Tone.Frequency(pitch, 'midi').toFrequency();
+        synth.triggerRelease(freq, Tone.now());
+        delete activeNotes[pitch];
+      }
+    }
+    sustainedNotes.clear();
+  }
 }
 
 function releaseAll() {
   if (!synth) return;
   synth.releaseAll();
+  sustainPedal = false;
+  sustainedNotes.clear();
   for (const p of Object.keys(activeNotes)) highlightKey(Number(p), false);
   activeNotes = {};
 }

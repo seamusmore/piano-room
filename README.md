@@ -159,6 +159,53 @@ WS 推 MIDI 事件做键盘可视化 + 服务端渲染音频流做声音。
 - 延迟比方案 A 略高（编码开销）
 - 服务端依赖增加（FluidSynth + SoundFont）
 
+## 读谱能力（待建设）
+
+### 问题
+
+钢琴房需要从乐谱获取 MIDI 数据来演奏。当前有三条路径：
+
+1. **现成 MIDI 文件** — 从网上下载已有的 MIDI（如哈农、致爱丽丝）。简单可靠，但曲目覆盖有限。
+2. **LLM 读谱** — 让大脑（LLM）看谱面图片直接生成音符数据。已尝试，**精度不够**：音高和节奏都有错误，不可用作生产路径。
+3. **光学识谱（OMR）** — 用 OMR 工具从谱面图片自动提取音符，输出 MusicXML → MIDI。精度最高，但需要额外工具。
+
+### OMR 方案评估 (2026-08-08)
+
+| 工具 | 语言 | 依赖 | 内存 | 适配性 |
+|------|------|------|------|--------|
+| [oemer](https://github.com/BreezeWhite/oemer) | Python | onnxruntime（系统已有） | ~300-500MB | 纯 Python，无需 Java |
+| [Audiveris](https://audiveris.com) | Java | JVM + Tesseract | ~500MB+ | 服务器无 Java，需额外安装 |
+| [homr](https://github.com/liebharc/homr) | Python | onnxruntime | ~300-500MB | oemer 改进版，更新更活跃 |
+
+**服务器资源**：3.5G 总内存，可用 ~1.6G，已跑钢琴房服务 + Hermes 网关。OMR 模型加载峰值可能触发 Swap，需要实测验证。
+
+### 路线
+
+- **短期**: 优先找现成 MIDI 文件，覆盖考级常见曲目
+- **中期**: 安装 oemer/homr，验证内存是否够用，若可行则作为主要读谱路径
+- **长期**: OMR → MusicXML → MIDI → 诠释层 → 流式推送，全链路自动化
+
+### OMR 管线设计（待实现）
+
+```
+谱面图片 (PNG/PDF)
+    │
+    ▼
+OMR 工具 (oemer/homr)
+    │
+    ▼
+MusicXML
+    │
+    ▼
+music21 / mido  ──→  MIDI 文件
+    │
+    ▼
+midi_parser.py  ──→  NoteEvent[]
+    │
+    ▼
+流式推送 (start_stream → phrase → close_stream)
+```
+
 ## 文件结构
 
 ```

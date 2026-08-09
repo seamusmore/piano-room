@@ -50,14 +50,14 @@
     height: auto;
     /* X拉宽20%包住键盘宽度，Y压缩不顶边
        translate Y 动态对准视口高度，让图片中键盘位置对准软键盘 */
-    transform: scaleX(1.2) scaleY(0.96) translate(-25px, calc(100vh - 1272px));
+    transform: scaleX(1.2) scaleY(0.96) translate(-25px, calc(100vh - 1150px));
     transform-origin: center top;
   }
 
-  /* 软键盘贴底部 */
+  /* 软键盘 — 按相对关系适配琴身 */
   .keyboard-overlay {
     position: absolute;
-    bottom: 0;
+    bottom: 91px;
     left: 50%;
     transform: translateX(-50%);
     overflow-x: auto;
@@ -69,10 +69,10 @@
   .keyboard-overlay::-webkit-scrollbar-track { background: #1a0d00; }
   .keyboard-overlay::-webkit-scrollbar-thumb { background: #3d1f0a; border-radius: 4px; }
 
-  /* 倒影 — 紧贴键盘上方 */
+  /* 倒影 — 按相对关系紧贴键盘上方 */
   .keyboard-reflection {
     position: absolute;
-    bottom: 160px;
+    bottom: 253px;
     left: 50%;
     transform: translateX(-50%) scaleY(-1);
     overflow: hidden;

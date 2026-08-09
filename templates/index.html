@@ -174,14 +174,35 @@ function connect() {
 
 // ---------- 事件处理 ----------
 let _evtCount = 0;
+let _perfStart = performance.now();
 function handleEvent(data) {
   _evtCount++;
-  if (_evtCount <= 5) log(`📩 WS: ${data.t} n=${data.n} v=${data.v}`);
+  const _ts = (performance.now() - _perfStart).toFixed(1);
+  if (data.t === 'on' || data.t === 'off') log(`📩 WS[${_ts}ms]: ${data.t} n=${data.n} v=${data.v} d=${data.d}`);
 
   switch (data.t) {
     case 'on':  noteOn(data.n, data.v || 80, data.d); break;
     case 'off': noteOff(data.n); break;
     case 'pedal': setSustainPedal(data.v === 1); break;
+    case 'start':
+      // 清空日志、重置计数器
+      _evtCount = 0;
+      _perfStart = performance.now();
+      document.getElementById('log').innerHTML = '';
+      setStatus('connected', '演奏中 🎹', '');
+      // 唤醒 AudioContext — 长时间静默后音频线程会休眠（currentTime 冻结但 state 仍 running）
+      // resume() 对已 running 的 context 是 no-op，必须塞一个持续运行的音频事件才能保持线程活跃
+      // Oscillator 跑 2 秒覆盖整个 1.5 秒等待期 + 前几个音符，volume=-100dB 几乎无声但不为零
+      // （-Infinity 可能被浏览器优化跳过，不产生实际音频处理）
+      if (synth) {
+        if (Tone.context.state !== 'running') Tone.context.resume();
+        const _silence = new Tone.Oscillator(1, 'sine').toDestination();
+        _silence.volume.value = -100;
+        _silence.start().stop('+2.0');
+        log('🔥 音频线程预热');
+      }
+      log('🎵 新演奏开始');
+      break;
     case 'end':
       // 不调 releaseAll()——让音符按自己的 setTimeout(durationMs) 自然消逝
       // 等最后一个音自然结束后更新 UI
@@ -201,32 +222,43 @@ function handleEvent(data) {
 
 function noteOn(pitch, velocity, durationMs) {
   if (!synth) { log('⚠️ synth 未就绪，音符丢弃'); return; }
+  if (Tone.context.state !== 'running') {
+    log('🔓 AudioContext suspended, attempting resume...');
+    Tone.context.resume();
+  }
   const freq = Tone.Frequency(pitch, 'midi').toFrequency();
   const now = Tone.now();
   const vel = velocity / 127;
+  const _schedTime = now;
 
-  // 如果同一音高已在响，先释放旧的再触发（避免叠加失真）
+  // 如果同一音高已在响，先释放旧的再触发
   if (activeNotes[pitch]) {
     synth.triggerRelease(freq, now);
+    log(`  ↩️ reTrigger pitch=${pitch} old.time=${activeNotes[pitch].time} now=${now}`);
   }
 
-  // 用 Tone.now() + 微小偏移确保不调度到过去
-  synth.triggerAttack(freq, Tone.now() + 0.01, vel);
+  // triggerAttack 立即触发
+  synth.triggerAttack(freq, now, vel);
   activeNotes[pitch] = { time: now, velocity: vel };
   highlightKey(pitch, true);
+  log(`  🎹 noteOn pitch=${pitch} dur=${durationMs} now=${now.toFixed(3)} sched=${_schedTime.toFixed(3)} ctx=${Tone.context.state}`);
 
-  // 如果有 duration_ms，自动释放（play_events 模式不推 note_off）
+  // 用 AudioContext 时间调度 release，不用 setTimeout(wall clock)
+  // AudioContext 刚启动时和 wall clock 不同步，setTimeout 会提前杀音
+  if (durationMs && durationMs > 0) {
+    const releaseTime = now + durationMs / 1000;
+    synth.triggerRelease(freq, releaseTime);
+    log(`  ⏰ schedRelease pitch=${pitch} at AC${releaseTime.toFixed(3)} (dur=${durationMs}ms)`);
+  }
+
+  // setTimeout 只清理 JS 状态（activeNotes/键盘高亮），不碰音频
   if (durationMs && durationMs > 0) {
     setTimeout(() => {
+      const _relTs = (performance.now() - _perfStart).toFixed(1);
       if (activeNotes[pitch] && activeNotes[pitch].time === now) {
-        if (!sustainPedal) {
-          synth.triggerRelease(freq, Tone.now());
-          delete activeNotes[pitch];
-          highlightKey(pitch, false);
-        } else {
-          sustainedNotes.add(pitch);
-          highlightKey(pitch, false);
-        }
+        delete activeNotes[pitch];
+        highlightKey(pitch, false);
+        log(`  🧹 cleanup pitch=${pitch} at ${_relTs}ms`);
       }
     }, durationMs);
   }
@@ -239,13 +271,12 @@ function noteOff(pitch) {
   // 踏板踩着 → 不释放，音继续延持
   if (sustainPedal) {
     sustainedNotes.add(pitch);
-    highlightKey(pitch, false);  // 键盘视觉抬起，但音还在响
+    highlightKey(pitch, false);
     return;
   }
 
-  // 正常释放 — release=1.2s 让音符自然衰减
-  const freq = Tone.Frequency(pitch, 'midi').toFrequency();
-  synth.triggerRelease(freq, Tone.now());
+  // triggerAttackRelease 已在 AudioContext 时间轴上管 release
+  // 这里只清理 JS 状态，不重复调 triggerRelease
   delete activeNotes[pitch];
   highlightKey(pitch, false);
 }

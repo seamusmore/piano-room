@@ -105,7 +105,15 @@ class ApiHandler:
                 status=400,
             )
 
-        # 4. 起流模式，传给调度器
+        # 4. 推 start 事件给浏览器（清空日志、重置状态、预热音频线程）
+        from scheduler import NoteEvent
+        await self.ws_manager.push_event(ws_sid, NoteEvent(type="start", pitch=0, velocity=0, time_ms=0, duration_ms=0))
+
+        # 4.5 等待 AC 从休眠恢复 — 浏览器收到 start 后预热音频线程，
+        # AC 爬坡到满速约需 1~2 秒，等 1.5 秒后再开始推音符
+        await asyncio.sleep(1.5)
+
+        # 5. 起流模式，传给调度器
         sid = await self.scheduler.start_stream(
             rendered,
             self.ws_manager,

@@ -1,16 +1,18 @@
 """
 personality.py — 人格化参数引擎
-================================
+=================================
 
 职责: 露娜的"口音"——持续生效的风格倾向，逐音符注入。
 
-6 个参数:
-  phrase_end_ritard: float   乐句结尾微微渐慢比例 (0.0 ~ 0.05)
-  left_hand_lag_ms: int      左手比右手晚触键毫秒数 (5 ~ 20)
-  velvet_touch_bias: int     力度整体偏柔偏移 (-15 ~ 0)
-  subito_intimacy: float     突然降到 pp 的概率 (0.0 ~ 0.3)
-  hesitation_on_sixth_ms: int 六级音犹豫毫秒数 (0 ~ 50)
-  pedal_blur: float          踏板不完全清 (0.0 ~ 0.5)
+8 个参数（值不做范围限制，由 LLM 根据演奏意图决定）:
+  phrase_end_ritard: float   乐句结尾微微渐慢比例
+  left_hand_lag_ms: int      左手比右手晚触键毫秒数
+  velvet_touch_bias: int     力度偏移（负=偏柔，正=加重）
+  subito_intimacy: float     突然降到 pp 的概率
+  hesitation_on_sixth_ms: int 六级音犹豫毫秒数
+  pedal_blur: float          踏板不完全清
+  velocity_jitter: int       力度随机抖动幅度
+  timing_jitter_ms: int      时值随机抖动毫秒
 
 接口:
   event = personality.apply(event, phrase_key, chord_theory)

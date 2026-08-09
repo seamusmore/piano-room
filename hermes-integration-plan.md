@@ -166,3 +166,55 @@ personality 由 LLM 显式输出，工具负责融合。LLM 对 personality 有�
 - 不在插件里做 LineChunker / PhraseChunker（切分交给 LLM）
 - 不改 HTML 里的技术方案（那是独立 LLM 的方案）
 - 不管桌面版（单独应用，独立设计）
+
+## 变更记录
+
+### 2026-08-09：前端音频修复
+
+#### Bug 13: index.html JS 语法错误导致页面卡在"启动中"
+
+`noteOn` 函数末尾出现重复闭合块（多出4行 `}` / `}, durationMs);` / `}`），导致整个 `<script>` 解析失败。`connect()` 从未执行，WebSocket 连不上。浏览器不报 SyntaxError，表现为页面静默卡在"启动中..."。
+
+**修复**：删除重复闭合块。
+
+#### Bug 14: AudioContext 休眠导致前几个音被吞（偶现）
+
+**现象**：长时间静默后开始演奏，前 2~3 个和弦听不到或只听到半截。`AudioContext.state` 报 `running` 但 `currentTime` 冻结，第一个音到来时 AC 以极慢速度爬坡（wall clock 走 857ms，AC 只走 109ms，比率 12.7%），到第四个音才恢复 100%。
+
+**根因**：浏览器音频线程节能休眠。`state` 仍报 `running`（不是 `suspended`），但 `currentTime` 停止推进。`triggerRelease(freq, now + duration/1000)` 的 release 目标是绝对 AC 时间戳，AC 走得慢导致 release 几乎和 attack 同时发生，音符瞬间被释放。
+
+**修复（v4，连续 4 次验证通过）**：
+
+1. **前端 `start` 事件时预热** — 创建 Oscillator 持续 2 秒（volume=-100dB, 1Hz sine），覆盖 1.5 秒等待期 + 前几个音符的爬坡窗口。关键：必须持续运行，1ms 脉冲不够（等待期内 AC 又睡回去）；volume 不能用 -Infinity（浏览器优化跳过，不产生实际音频处理）。
+
+2. **后端 `start_stream` 推完 `start` 事件后等 1.5 秒** — `api_handler.py` 的 `handle_start_stream` 中 `push_event(start)` 之后加 `await asyncio.sleep(1.5)`，给 AC 爬坡到满速的充分时间。
+
+3. **只作用于正式演奏**，不加在测试按钮（`handle_test`）——测试按钮的职责是秒弹验证。
+
+**演进**：v1（triggerAttackRelease 真音符 +50ms 偏移，废弃）→ v2（Oscillator 1ms 无等待，废弃）→ v3（Oscillator 1ms + 1.5 秒等待，第一次成功第二次失败）→ v4（Oscillator 持续 2 秒 + 1.5 秒等待，4 次验证通过）。
+
+详见 `~/.hermes/skills/creative/piano-room/references/frontend-audio-fixes.md` Bug 13/14。
+
+### 2026-08-09：personality 局限性确认
+
+personality 8 个参数（力度偏柔、时值抖动、踏板模糊、句尾渐慢等）只做微调，不改 MIDI 本身的音符、节奏、速度。极端风格对比（深夜独白 vs 兴奋明快）用户反馈"没听出来""只是没那么慵懒了"。
+
+**结论**：真正能拉开风格差异的是速度（BPM），需要改变 events 的 time_ms 时间戳。速度控制目前不在 personality 参数范围内，是待实现功能。
+
+### 2026-08-09：noteOn 时序修复
+
+`noteOn` 改为 `triggerAttack(freq, now, vel)` + `triggerRelease(freq, now + duration/1000)`，release 在 AudioContext 时间轴上调度。`noteOff` 事件不调 `triggerRelease`，只清理 JS 状态（activeNotes/键盘高亮）。`setTimeout(durationMs)` 也只清理 JS 状态，不碰音频。
+
+解决旧问题：`setTimeout` 用 wall clock 计时，AudioContext 刚启动时和 wall clock 不同步，setTimeout 会提前杀音。
+
+### 2026-08-09：piano_play 工具删除 + personality 范围限制移除
+
+**piano_play 删除**：piano_play 原先调用 `/api/test` 端点做即兴演奏，但只生成少量音符且不受 LLM 控制。删除后即兴演奏走标准 seed/push/close 流程，events 由 LLM 构思生成。服务端 `handle_test` / `/api/test` 保留（前端测试按钮使用）。
+
+变更文件：
+- `__init__.py`：删除 PIANO_PLAY_SCHEMA、_handle_play、register 注册、import start_improv
+- `controller.py`：删除 start_improv 函数
+- `SKILL.md`：即兴演奏改用 seed/push/close，明确标注 piano_play 已删除
+- `README.md`：工具表 8→7
+
+**personality 范围限制移除**：代码本身只有 `clamp velocity [1,127]` 和 `time_ms >= 0` 防溢出，不限制方向。文档和注释中的范围限制（如 velvet_touch_bias `-15~0`）是过时文档，已全部删除。velvet_touch_bias 传正值可加重力度（已验证）。

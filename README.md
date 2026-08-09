@@ -119,11 +119,10 @@ OMR 管线（已验证）：
 
 ## Hermes 插件
 
-插件位于 `~/.hermes/plugins/piano-room/`，注册 8 个工具：
+插件位于 `~/.hermes/plugins/piano-room/`，注册 7 个工具：
 
 | 工具 | 用途 |
 |------|------|
-| `piano_play` | 即兴演奏 |
 | `piano_stop` | 停止演奏 |
 | `piano_pause` | 暂停/继续 |
 | `piano_status` | 查询状态 |

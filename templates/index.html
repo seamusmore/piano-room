@@ -13,11 +13,10 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-start;
     height: 100vh;
     overflow: hidden;
     padding: 0;
-  }
   }
   .status-row { display: flex; align-items: center; justify-content: center; gap: 1rem; margin-bottom: 0.5rem; }
   .status { font-size: 2rem; }
@@ -39,7 +38,8 @@
     position: relative;
     display: inline-block;
     min-width: 100%;
-    transform: translateY(60px);
+    height: 100vh;
+    overflow: hidden;
   }
 
   /* 琴体图片 — 不等比缩放：X拉宽包住键盘，Y压缩不顶边 */
@@ -48,37 +48,36 @@
     width: 100%;
     min-width: 2400px;
     height: auto;
-    /* X拉宽20%包住键盘宽度，Y压缩15%不顶边 */
-    transform: scaleX(1.2) scaleY(0.96) translate(-25px, -125px);
+    /* X拉宽20%包住键盘宽度，Y压缩不顶边
+       translate Y 动态对准视口高度，让图片中键盘位置对准软键盘 */
+    transform: scaleX(1.2) scaleY(0.96) translate(-25px, calc(100vh - 1272px));
     transform-origin: center top;
   }
 
-  /* 软键盘盖在图片中键盘的位置上 */
+  /* 软键盘贴底部 */
   .keyboard-overlay {
     position: absolute;
-    /* scaleY(0.95) */
-    bottom: 15%;
+    bottom: 0;
     left: 50%;
     transform: translateX(-50%);
     overflow-x: auto;
     overflow-y: hidden;
     z-index: 10;
-    height: 28%;
+    height: 160px;
   }
   .keyboard-overlay::-webkit-scrollbar { height: 8px; }
   .keyboard-overlay::-webkit-scrollbar-track { background: #1a0d00; }
   .keyboard-overlay::-webkit-scrollbar-thumb { background: #3d1f0a; border-radius: 4px; }
 
-  /* 倒影 — 键盘正上方矮横条上的反射，红框位置 */
+  /* 倒影 — 紧贴键盘上方 */
   .keyboard-reflection {
     position: absolute;
-    /* 从上往下68%~74%，即 bottom 约 26%~32%，中心 29% */
-    bottom: 43.1%;
+    bottom: 160px;
     left: 50%;
-    transform: translateX(-50%) scaleY(-1);  /* 垂直翻转 */
+    transform: translateX(-50%) scaleY(-1);
     overflow: hidden;
     z-index: 5;
-    height: 1.6%;  /* 矮矮的一条，红框高度约3% */
+    height: 22px;
     pointer-events: none;
     opacity: 0.8;
   }

@@ -176,7 +176,7 @@ function handleEvent(data) {
   if (_evtCount <= 5) log(`📩 WS: ${data.t} n=${data.n} v=${data.v}`);
 
   switch (data.t) {
-    case 'on':  noteOn(data.n, data.v || 80); break;
+    case 'on':  noteOn(data.n, data.v || 80, data.d); break;
     case 'off': noteOff(data.n); break;
     case 'pedal': setSustainPedal(data.v === 1); break;
     case 'end':
@@ -193,7 +193,7 @@ function handleEvent(data) {
 // activeNotes[pitch] = { time: 音符触发时间, velocity: 力度 }
 // sustainedNotes: 被踏板延持的音符集合
 
-function noteOn(pitch, velocity) {
+function noteOn(pitch, velocity, durationMs) {
   if (!synth) { log('⚠️ synth 未就绪，音符丢弃'); return; }
   const freq = Tone.Frequency(pitch, 'midi').toFrequency();
   const now = Tone.now();
@@ -207,6 +207,22 @@ function noteOn(pitch, velocity) {
   synth.triggerAttack(freq, now, vel);
   activeNotes[pitch] = { time: now, velocity: vel };
   highlightKey(pitch, true);
+
+  // 如果有 duration_ms，自动释放（play_events 模式不推 note_off）
+  if (durationMs && durationMs > 0) {
+    setTimeout(() => {
+      if (activeNotes[pitch] && activeNotes[pitch].time === now) {
+        if (!sustainPedal) {
+          synth.triggerRelease(freq, Tone.now());
+          delete activeNotes[pitch];
+          highlightKey(pitch, false);
+        } else {
+          sustainedNotes.add(pitch);
+          highlightKey(pitch, false);
+        }
+      }
+    }, durationMs);
+  }
 }
 
 function noteOff(pitch) {

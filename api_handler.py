@@ -137,14 +137,12 @@ class ApiHandler:
     async def handle_close_stream(self, request: web.Request):
         """
         POST /close_stream
-        响应: {"status": "closed"}
+        响应: {"status": "closing"}
+        注意：不立刻设 idle。close 只是标记"没有后续乐句了"，
+        队列里可能还有音符在弹。等 scheduler 弹完后 /status 会自动反映 idle。
         """
         await self.scheduler.close_stream()
-
-        self._state.state = "idle"
-        self._state.session_id = None
-
-        return web.json_response({"status": "closed"})
+        return web.json_response({"status": "closing"})
 
     # ========== 控制指令 ==========
 
@@ -181,7 +179,14 @@ class ApiHandler:
           "buffer_level": 0|1|2,
           "ws_connected": true|false
         }
+        state 判定逻辑：
+          - paused: 手动暂停
+          - streaming: scheduler 正在运行（_running=True）
+          - idle: scheduler 未运行或已弹完（_running=False）
         """
+        if not self.scheduler._running and self._state.state != "paused":
+            self._state.state = "idle"
+            self._state.session_id = None
         return web.json_response({
             "state": self._state.state,
             "buffer_level": self.scheduler.buffer_level,

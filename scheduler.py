@@ -114,6 +114,10 @@ class Scheduler:
         self._running = True
         self._stopping = False
         self._paused.set()
+        self._loop_start = time_mod.monotonic()
+        print(f"[SCHED] start_stream: {len(seed_events)} events, sid={session_id}", flush=True)
+        for e in seed_events[:5]:
+            print(f"[SCHED]   seed: type={e.type} pitch={e.pitch} time_ms={e.time_ms} dur={e.duration_ms}", flush=True)
         self._task = asyncio.create_task(self._event_loop())
         return self._session_id or ""
 
@@ -193,5 +197,9 @@ class Scheduler:
 
     async def _push_event(self, event: NoteEvent):
         """推送一个事件到浏览器 WS"""
+        import time as _t
+        _now = _t.monotonic()
+        _elapsed = int((_now - getattr(self, '_loop_start', _now)) * 1000)
+        print(f"[SCHED] push ev={event.type} pitch={event.pitch} time_ms={event.time_ms} elapsed={_elapsed}ms sid={self._session_id}", flush=True)
         if self._session_id and self._ws_manager:
             await self._ws_manager.push_event(self._session_id, event)

@@ -1,0 +1,177 @@
+"""
+piano-room 插件 — Hermes Agent 侧工具注册
+===========================================
+
+注册工具供大脑通过飞书调用:
+  - piano_pause        暂停/继续
+  - piano_stop         停止
+  - piano_status       查询状态
+  - piano_parse        解析MIDI一段乐谱，返回原始音符
+  - piano_stream_seed  推第一段到手指队列（seed）
+  - piano_stream_push  追加一段到手指队列（phrase）
+  - piano_stream_close 收尾关闭流
+"""
+
+from .scripts.controller import (
+    pause, stop, status,
+    parse_section, push_seed, push_phrase, close_stream,
+)
+
+import json
+
+# ── 工具 JSON Schema ──
+
+PIANO_STOP_SCHEMA = {
+    "name": "piano_stop",
+    "description": "立即停止钢琴演奏。",
+    "parameters": {"type": "object", "properties": {}},
+}
+
+PIANO_PAUSE_SCHEMA = {
+    "name": "piano_pause",
+    "description": "暂停/继续钢琴演奏。",
+    "parameters": {"type": "object", "properties": {}},
+}
+
+PIANO_STATUS_SCHEMA = {
+    "name": "piano_status",
+    "description": "查询钢琴房状态（是否在演奏、浏览器是否连接）。",
+    "parameters": {"type": "object", "properties": {}},
+}
+
+PIANO_PARSE_SCHEMA = {
+    "name": "piano_parse",
+    "description": "解析MIDI文件的指定时间段，返回该段的原始音符列表（带绝对时间）。大脑看乐谱用。",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "midi_path": {"type": "string", "description": "MIDI文件路径，如 presets/hanon_01.mid"},
+            "start_ms": {"type": "integer", "description": "开始时间（毫秒）"},
+            "end_ms": {"type": "integer", "description": "结束时间（毫秒）"},
+        },
+        "required": ["midi_path", "start_ms", "end_ms"],
+    },
+}
+
+PIANO_STREAM_SEED_SCHEMA = {
+    "name": "piano_stream_seed",
+    "description": "推第一段到手指队列，启动演奏。events需保持绝对时间。简单场景只传events（原样透传）。复杂场景同时传personality和interpretation_map（三层渲染）。",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "events": {
+                "type": "array",
+                "description": "音符事件列表（绝对时间），从 piano_parse 工具的 events 字段获取",
+            },
+            "personality": {
+                "type": "object",
+                "description": "诠释参数（露娜的演奏指纹）。弹真实曲目时必传，测试和弦时可省略。默认全0（无修饰）。",
+                "properties": {
+                    "phrase_end_ritard": {"type": "number", "description": "乐句结尾渐慢比例 0.0~0.05"},
+                    "left_hand_lag_ms": {"type": "integer", "description": "左手延迟触键毫秒 0~20"},
+                    "velvet_touch_bias": {"type": "integer", "description": "力度偏柔偏移 -15~0"},
+                    "subito_intimacy": {"type": "number", "description": "突然降到pp的概率 0.0~0.3"},
+                    "hesitation_on_sixth_ms": {"type": "integer", "description": "六级音犹豫毫秒 0~50"},
+                    "pedal_blur": {"type": "number", "description": "踏板不完全清 0.0~0.5"},
+                    "velocity_jitter": {"type": "integer", "description": "力度随机抖动幅度，和弦自动跳过"},
+                    "timing_jitter_ms": {"type": "integer", "description": "时值随机抖动毫秒，和弦自动跳过"},
+                },
+            },
+            "interpretation_map": {
+                "type": "object",
+                "description": "可选。乐句级诠释图谱：rubato曲线、dynamics渐变、moments覆盖。复杂曲目时传。",
+            },
+        },
+        "required": ["events"],
+    },
+}
+
+PIANO_STREAM_PUSH_SCHEMA = {
+    "name": "piano_stream_push",
+    "description": "追加一段到手指队列（phrase模式）。events需保持绝对时间。personality和interpretation_map同seed。",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "events": {"type": "array", "description": "音符事件列表（绝对时间）"},
+            "personality": {
+                "type": "object",
+                "description": "诠释参数，同 piano_stream_seed 的 personality",
+                "properties": {
+                    "phrase_end_ritard": {"type": "number"},
+                    "left_hand_lag_ms": {"type": "integer"},
+                    "velvet_touch_bias": {"type": "integer"},
+                    "subito_intimacy": {"type": "number"},
+                    "hesitation_on_sixth_ms": {"type": "integer"},
+                    "pedal_blur": {"type": "number"},
+                    "velocity_jitter": {"type": "integer"},
+                    "timing_jitter_ms": {"type": "integer"},
+                },
+            },
+            "interpretation_map": {
+                "type": "object",
+                "description": "可选。乐句级诠释图谱，同 piano_stream_seed。",
+            },
+        },
+        "required": ["events"],
+    },
+}
+
+PIANO_STREAM_CLOSE_SCHEMA = {
+    "name": "piano_stream_close",
+    "description": "收尾关闭流。所有段都推完后调用。",
+    "parameters": {"type": "object", "properties": {}},
+}
+
+
+# ── Handler 函数（必须返回 str—DeepSeek 不接受 dict）──
+
+def _handle_stop(args, **kwargs) -> str:
+    return json.dumps(stop(), ensure_ascii=False)
+
+def _handle_pause(args, **kwargs) -> str:
+    return json.dumps(pause(), ensure_ascii=False)
+
+def _handle_status(args, **kwargs) -> str:
+    return json.dumps(status(), ensure_ascii=False)
+
+def _handle_parse(args, **kwargs) -> str:
+    return json.dumps(parse_section(args.get("midi_path", ""), args.get("start_ms", 0), args.get("end_ms", 0)), ensure_ascii=False)
+
+def _handle_stream_seed(args, **kwargs) -> str:
+    return json.dumps(push_seed(args.get("events") or [], args.get("personality"), args.get("interpretation_map")), ensure_ascii=False)
+
+def _handle_stream_push(args, **kwargs) -> str:
+    return json.dumps(push_phrase(args.get("events") or [], args.get("personality"), args.get("interpretation_map")), ensure_ascii=False)
+
+def _handle_stream_close(args, **kwargs) -> str:
+    return json.dumps(close_stream(), ensure_ascii=False)
+
+
+# ── 插件入口 ──
+
+from pathlib import Path as _Path
+
+_SKILL_MD_PATH = _Path(__file__).parent / "SKILL.md"
+
+def register(ctx):
+    ctx.register_tool(name="piano_stop", toolset="piano-room",
+        schema=PIANO_STOP_SCHEMA, handler=_handle_stop, emoji="🛑")
+    ctx.register_tool(name="piano_pause", toolset="piano-room",
+        schema=PIANO_PAUSE_SCHEMA, handler=_handle_pause, emoji="⏸")
+    ctx.register_tool(name="piano_status", toolset="piano-room",
+        schema=PIANO_STATUS_SCHEMA, handler=_handle_status, emoji="📊")
+    ctx.register_tool(name="piano_parse", toolset="piano-room",
+        schema=PIANO_PARSE_SCHEMA, handler=_handle_parse, emoji="📜")
+    ctx.register_tool(name="piano_stream_seed", toolset="piano-room",
+        schema=PIANO_STREAM_SEED_SCHEMA, handler=_handle_stream_seed, emoji="🎯")
+    ctx.register_tool(name="piano_stream_push", toolset="piano-room",
+        schema=PIANO_STREAM_PUSH_SCHEMA, handler=_handle_stream_push, emoji="📦")
+    ctx.register_tool(name="piano_stream_close", toolset="piano-room",
+        schema=PIANO_STREAM_CLOSE_SCHEMA, handler=_handle_stream_close, emoji="🔚")
+    # 注册 bundled skill，可通过 /skill piano-room:piano-room 加载
+    if _SKILL_MD_PATH.exists():
+        ctx.register_skill(
+            name="piano-room",
+            path=_SKILL_MD_PATH,
+            description="露娜钢琴房 — 逐乐句流式演奏指南。规定了如何使用 piano_stream_seed/push/close 工具实现真流式演奏。",
+        )

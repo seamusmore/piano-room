@@ -1,0 +1,14 @@
+name: piano-room
+version: 1.0.0
+description: "露娜钢琴房 — Agent 大脑控制钢琴手指"
+author: Luna
+kind: backend
+provides_tools:
+  - piano_play
+  - piano_stop
+  - piano_pause
+  - piano_status
+  - piano_parse
+  - piano_stream_seed
+  - piano_stream_push
+  - piano_stream_close

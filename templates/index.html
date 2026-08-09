@@ -42,15 +42,20 @@
     overflow: hidden;
   }
 
-  /* 琴体图片 — 不等比缩放：X拉宽包住键盘，Y压缩不顶边 */
+  /* 琴体图片容器 — 只做 translate，不受 scale 影响 */
+  .piano-body-wrap {
+    display: block;
+    transform: translate(-25px, calc(100vh - 1133px));
+    transform-origin: center top;
+  }
+
+  /* 琴体图片 — 只做 scale，不混 translate */
   .piano-body-img {
     display: block;
     width: 100%;
     min-width: 2400px;
     height: auto;
-    /* X拉宽20%包住键盘宽度，Y压缩不顶边
-       translate Y 动态对准视口高度，让图片中键盘位置对准软键盘 */
-    transform: scaleX(1.2) scaleY(0.96) translate(-25px, calc(100vh - 1150px));
+    transform: scaleX(1.2) scaleY(0.96);
     transform-origin: center top;
   }
 
@@ -184,7 +189,9 @@
 <body>
 
 <div class="grand-piano">
-  <img class="piano-body-img" src="/static/grand_piano_top.jpg" alt="三角钢琴俯视图">
+  <div class="piano-body-wrap">
+    <img class="piano-body-img" src="/static/grand_piano_top.jpg" alt="三角钢琴俯视图">
+  </div>
   <div class="piano-overlay-ui">
     <div class="status-row">
       <div class="status" id="status">

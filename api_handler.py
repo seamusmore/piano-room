@@ -63,6 +63,14 @@ class ApiHandler:
             events.append(ev)
         return events
 
+    def _get_personality(self, body: dict):
+        """从请求体创建 Personality，或返回 None（简单场景）"""
+        params = body.get("personality_params")
+        if params is None:
+            return None
+        from personality import Personality
+        return Personality.from_dict(params)
+
     async def handle_start_stream(self, request: web.Request):
         """
         POST /start_stream
@@ -82,9 +90,10 @@ class ApiHandler:
         # 2. 渲染种子乐段（dict → NoteEvent）
         raw_seed = body["seed_phrase"]
         seed_events = self._dicts_to_events(raw_seed)
+        personality = self._get_personality(body)
         rendered = self.interpreter.render(
             seed_events,
-            personality=self.personality,
+            personality=personality,
             interpretation_map=body.get("interpretation_map"),
         )
 
@@ -121,10 +130,12 @@ class ApiHandler:
         body = await request.json()
         raw_events = body["events"]
         events = self._dicts_to_events(raw_events)
+        personality = self._get_personality(body)
 
         rendered = self.interpreter.render(
             events,
-            personality=self.personality,
+            personality=personality,
+            interpretation_map=body.get("interpretation_map"),
         )
 
         depth = await self.scheduler.feed_phrase(rendered)
@@ -229,7 +240,8 @@ class ApiHandler:
             events.append(ev)
 
         # 渲染 + 推送
-        rendered = self.interpreter.render(events, self.personality)
+        personality = self._get_personality(body)
+        rendered = self.interpreter.render(events, personality)
 
         if self._state.state == "streaming":
             await self.scheduler.stop()
@@ -248,32 +260,26 @@ class ApiHandler:
 
     async def handle_test(self, request: web.Request):
         """
-        POST /api/test — 冒烟测试: 用 composer 生成一段即兴，推给浏览器
+        POST /api/test — 冒烟测试: C→G→Am→F 四个和弦各2拍
         """
-        # 生成种子动机
-        seed = {
-            "notes": [
-                {"pitch": 60, "duration": "♩", "velocity": 65},
-                {"pitch": 63, "duration": "♩", "velocity": 60},
-                {"pitch": 67, "duration": "♪.", "velocity": 70},
-                {"pitch": 68, "duration": "♪", "velocity": 55},
-                {"pitch": 67, "duration": "♩", "velocity": 62},
-                {"pitch": 63, "duration": "♩", "velocity": 58},
-                {"pitch": 60, "duration": "𝄐", "velocity": 55},
-            ],
-            "character": "下行小调音阶，忧伤"
-        }
-        dev_map = {
-            "sections": [
-                {"name": "A",  "bars": 4, "key": "Cm"},
-                {"name": "A'", "bars": 4, "key": "Eb"},
-                {"name": "B",  "bars": 4, "key": "Cm"},
-                {"name": "coda", "bars": 2, "key": "Cm"},
-            ]
-        }
-
-        self.composer.set_seed(seed, dev_map)
-        events = self.composer.generate_section(0)
+        from scheduler import NoteEvent
+        chords = [
+            # C major: C-E-G
+            (0,     [(60, 78), (64, 75), (67, 72)]),
+            # G major: G-B-D
+            (1000,  [(55, 78), (59, 75), (62, 72)]),
+            # A minor: A-C-E
+            (2000,  [(57, 78), (60, 75), (64, 72)]),
+            # F major: F-A-C
+            (3000,  [(53, 78), (57, 75), (60, 72)]),
+        ]
+        events = []
+        for start_ms, notes in chords:
+            for pitch, vel in notes:
+                events.append(NoteEvent(
+                    type="note_on", pitch=pitch, velocity=vel,
+                    time_ms=start_ms, duration_ms=1000,
+                ))
 
         # 拿到浏览器 WS session_id，否则事件推不出去
         sid = self.ws_manager.first_session_id
@@ -287,9 +293,9 @@ class ApiHandler:
         if self._state.state == "streaming":
             await self.scheduler.stop()
 
-        rendered = self.interpreter.render(events, self.personality)
+        # 原样透传（无 personality）
         session_id = await self.scheduler.start_stream(
-            rendered, self.ws_manager, self.personality, session_id=sid,
+            events, self.ws_manager, None, session_id=sid,
         )
 
         self._state.state = "streaming"

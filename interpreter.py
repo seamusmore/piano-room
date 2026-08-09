@@ -82,17 +82,48 @@ class Interpreter:
         personality,
         interpretation_map: Optional[dict] = None,
     ) -> list[NoteEvent]:
-        """主渲染入口"""
+        """主渲染入口
+        
+        三层渲染（从粗到细）：
+        1. interpretation_map：乐句级（rubato/dynamics/moments）
+        2. personality：逐音级（velvet_touch/left_hand_lag/sixth_hesitation/subito_intimacy）
+        3. jitter：随机抖动（非和弦事件），参数来自 personality
+        
+        简单场景（personality=None 且无 interpretation_map）→ 原样透传
+        """
+        # 简单场景：无 personality 无 interpretation_map → 原样透传
+        if personality is None and not interpretation_map:
+            return [NoteEvent(
+                type=e.type, pitch=e.pitch, velocity=e.velocity,
+                time_ms=e.time_ms, duration_ms=e.duration_ms,
+            ) for e in raw_events]
+
         if not interpretation_map:
             return self._render_minimal(raw_events, personality)
 
+        # 复杂场景：interpretation_map + personality + jitter
+        # personality 为 None 时用全0默认值（不修饰，但结构完整）
+        if personality is None:
+            from personality import Personality
+            personality = Personality()
         global_cfg = interpretation_map.get("global", {})
         phrases = interpretation_map.get("phrases", [])
-        rand_cfg = global_cfg.get("randomization", {})
         base_tempo = global_cfg.get("base_tempo", 60)
 
         # 确定乐段范围（每小节的 ms 边界）
         phrase_ranges = self._build_phrase_ranges(phrases, base_tempo)
+
+        # 预计算和弦时间点（同 time_ms 多事件 → 和弦，不加 jitter）
+        chord_times = set()
+        time_counts = {}
+        for e in raw_events:
+            time_counts[e.time_ms] = time_counts.get(e.time_ms, 0) + 1
+        for t, c in time_counts.items():
+            if c > 1:
+                chord_times.add(t)
+
+        jitter_cfg = {"velocity_jitter": personality.velocity_jitter,
+                      "timing_jitter_ms": personality.timing_jitter_ms}
 
         rendered = []
         for event in raw_events:
@@ -112,7 +143,8 @@ class Interpreter:
                 ev = self._apply_moments(ev, phrase)
 
             ev = personality.apply(ev, phrase.get("key", "Cm") if phrase else "Cm")
-            ev = self._apply_jitter(ev, rand_cfg)
+            if ev.time_ms not in chord_times:
+                ev = self._apply_jitter(ev, jitter_cfg)
             ev = self._clamp(ev)
 
             rendered.append(ev)
@@ -120,20 +152,32 @@ class Interpreter:
         return rendered
 
     def _render_minimal(self, events, personality) -> list[NoteEvent]:
-        """无诠释图谱 — 仅人格参数 + 轻量随机化"""
+        """无诠释图谱 — 人格参数注入 + 非和弦 jitter"""
         rendered = []
-        for e in events:
-            ev = NoteEvent(
-                type=e.type,
-                pitch=e.pitch,
-                velocity=e.velocity,
-                time_ms=e.time_ms,
-                duration_ms=e.duration_ms,
-            )
-            ev = personality.apply(ev)
-            ev = self._apply_jitter(ev, {"velocity_jitter": 3, "timing_jitter_ms": 10})
-            ev = self._clamp(ev)
-            rendered.append(ev)
+        i = 0
+        while i < len(events):
+            # 找出同一 time_ms 的所有事件（和弦检测）
+            j = i
+            while j < len(events) and events[j].time_ms == events[i].time_ms:
+                j += 1
+            is_chord = (j - i) > 1
+            for e in events[i:j]:
+                ev = NoteEvent(
+                    type=e.type,
+                    pitch=e.pitch,
+                    velocity=e.velocity,
+                    time_ms=e.time_ms,
+                    duration_ms=e.duration_ms,
+                )
+                ev = personality.apply(ev)
+                if not is_chord:
+                    ev = self._apply_jitter(ev, {
+                        "velocity_jitter": personality.velocity_jitter,
+                        "timing_jitter_ms": personality.timing_jitter_ms,
+                    })
+                ev = self._clamp(ev)
+                rendered.append(ev)
+            i = j
         return rendered
 
     # ====== phrase 定位 ======

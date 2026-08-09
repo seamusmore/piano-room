@@ -36,6 +36,8 @@ class Personality:
         subito_intimacy: float = 0.15,
         hesitation_on_sixth_ms: int = 30,
         pedal_blur: float = 0.3,
+        velocity_jitter: int = 0,
+        timing_jitter_ms: int = 0,
     ):
         self.phrase_end_ritard = phrase_end_ritard
         self.left_hand_lag_ms = left_hand_lag_ms
@@ -43,6 +45,8 @@ class Personality:
         self.subito_intimacy = subito_intimacy
         self.hesitation_on_sixth_ms = hesitation_on_sixth_ms
         self.pedal_blur = pedal_blur
+        self.velocity_jitter = velocity_jitter
+        self.timing_jitter_ms = timing_jitter_ms
 
     def to_dict(self) -> dict:
         return {
@@ -52,6 +56,8 @@ class Personality:
             "subito_intimacy": self.subito_intimacy,
             "hesitation_on_sixth_ms": self.hesitation_on_sixth_ms,
             "pedal_blur": self.pedal_blur,
+            "velocity_jitter": self.velocity_jitter,
+            "timing_jitter_ms": self.timing_jitter_ms,
         }
 
     @classmethod
@@ -64,6 +70,8 @@ class Personality:
             subito_intimacy=d.get("subito_intimacy", defaults.subito_intimacy),
             hesitation_on_sixth_ms=d.get("hesitation_on_sixth_ms", defaults.hesitation_on_sixth_ms),
             pedal_blur=d.get("pedal_blur", defaults.pedal_blur),
+            velocity_jitter=d.get("velocity_jitter", defaults.velocity_jitter),
+            timing_jitter_ms=d.get("timing_jitter_ms", defaults.timing_jitter_ms),
         )
 
     def apply(

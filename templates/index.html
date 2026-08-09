@@ -146,6 +146,9 @@ async function initSynth() {
   synth.chain(reverb, Tone.getDestination());
   synth.volume.value = -3;
   log('🎹 钢琴采样加载中...（含混响 + 延音踏板）');
+  // 等所有采样加载完成再返回
+  await Tone.loaded();
+  log('🎹 采样加载完成');
 }
 
 // ---------- WebSocket ----------
@@ -180,9 +183,12 @@ function handleEvent(data) {
     case 'off': noteOff(data.n); break;
     case 'pedal': setSustainPedal(data.v === 1); break;
     case 'end':
-      releaseAll();
-      setStatus('connected', '演奏结束 🌙', `共 ${_evtCount} 个事件`);
-      log(`🎵 演奏结束 (${_evtCount}事件)`);
+      // 不调 releaseAll()——让音符按自己的 setTimeout(durationMs) 自然消逝
+      // 等最后一个音自然结束后更新 UI
+      setTimeout(() => {
+        setStatus('connected', '演奏结束 🌙', `共 ${_evtCount} 个事件`);
+        log(`🎵 演奏结束 (${_evtCount}事件)`);
+      }, 2000);
       break;
     case 'pause': releaseAll(); setStatus('connected', '已暂停 ⏸', ''); break;
     case 'resume': setStatus('connected', '继续 🎹', ''); break;
@@ -204,7 +210,8 @@ function noteOn(pitch, velocity, durationMs) {
     synth.triggerRelease(freq, now);
   }
 
-  synth.triggerAttack(freq, now, vel);
+  // 用 Tone.now() + 微小偏移确保不调度到过去
+  synth.triggerAttack(freq, Tone.now() + 0.01, vel);
   activeNotes[pitch] = { time: now, velocity: vel };
   highlightKey(pitch, true);
 

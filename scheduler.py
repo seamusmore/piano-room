@@ -76,6 +76,7 @@ class Scheduler:
         self._paused.set()
         self._stopping = False
         self._last_push_time = 0
+        self._last_duration = 0
 
         # 后台任务
         self._task: Optional[asyncio.Task] = None
@@ -158,7 +159,7 @@ class Scheduler:
     # ========================
 
     async def _event_loop(self):
-        """手指主循环：从队列头部取事件 → 按时间推"""
+        """手指主循环：从队列头部取事件 → 按时间推（同 time_ms 批量弹出）"""
         phrase_start = time_mod.monotonic()
 
         while self._running:
@@ -168,7 +169,7 @@ class Scheduler:
                 continue
 
             # 检查队列
-            event = None
+            batch = []
             wait_ms = 10  # 默认轮询间隔
             async with self._lock:
                 if self._queue:
@@ -176,12 +177,19 @@ class Scheduler:
                     elapsed_ms = int((time_mod.monotonic() - phrase_start) * 1000)
                     wait_ms = ev.time_ms - elapsed_ms
                     if wait_ms <= 1:
-                        self._queue.popleft()
-                        event = ev
+                        # 批量弹出同一 time_ms 的所有事件
+                        target_time = ev.time_ms
+                        while self._queue and self._queue[0].time_ms == target_time:
+                            batch.append(self._queue.popleft())
 
-            # 推事件
-            if event:
-                await self._push_event(event)
+            # 推批量事件
+            if batch:
+                for ev in batch:
+                    await self._push_event(ev)
+                # 记录最后一批事件的最大 duration_ms
+                max_dur = max((ev.duration_ms for ev in batch if ev.type == "note_on"), default=0)
+                if max_dur > 0:
+                    self._last_duration = max_dur
                 continue
             elif self._queue and wait_ms > 1:
                 await asyncio.sleep(wait_ms / 1000)

@@ -15,7 +15,7 @@
     align-items: center;
     justify-content: center;
     min-height: 100vh;
-    padding: 2rem;
+    padding: 1rem;
   }
   .status-row { display: flex; align-items: center; gap: 1rem; margin-bottom: 0.5rem; }
   .status { font-size: 2rem; }
@@ -24,24 +24,121 @@
   .disconnected .dot { color: #ef4444; }
   .connecting .dot { color: #facc15; animation: blink 0.6s infinite alternate; }
   @keyframes blink { from { opacity: 1; } to { opacity: 0.2; } }
-  .info { font-size: 0.8rem; color: #555; margin-bottom: 1.5rem; text-align: center; max-width: 400px; }
+  .info { font-size: 0.8rem; color: #555; margin-bottom: 1rem; text-align: center; max-width: 400px; }
   .btn {
     background: #1a1a2e; color: #60a5fa; border: 1px solid #333;
     padding: 0.5rem 1.5rem; border-radius: 6px; cursor: pointer;
-    font-size: 0.9rem; margin-bottom: 1.5rem; transition: all 0.2s;
+    font-size: 0.9rem; margin-bottom: 1rem; transition: all 0.2s;
   }
   .btn:hover { background: #252540; border-color: #60a5fa; }
-  .keys { display: flex; gap: 2px; margin-top: 0.5rem; }
-  .key {
-    width: 38px; height: 110px; border-radius: 0 0 4px 4px;
-    background: #f0f0f0; border: 1px solid #333; transition: background 0.05s;
+
+  /* ── 三角钢琴琴体（俯视图，已裁掉键盘） ── */
+  .grand-piano {
+    position: relative;
+    display: inline-block;
+    min-width: 100%;
   }
+
+  /* 琴体图片 — 不等比缩放：X拉宽包住键盘，Y压缩不顶边 */
+  .piano-body-img {
+    display: block;
+    width: 100%;
+    min-width: 2400px;
+    height: auto;
+    /* X拉宽20%包住键盘宽度，Y压缩15%不顶边 */
+    transform: scaleX(1.2) scaleY(0.96) translate(-25px, -125px);
+    transform-origin: center top;
+  }
+
+  /* 软键盘盖在图片中键盘的位置上 */
+  .keyboard-overlay {
+    position: absolute;
+    /* scaleY(0.95) */
+    bottom: 15%;
+    left: 50%;
+    transform: translateX(-50%);
+    overflow-x: auto;
+    overflow-y: hidden;
+    z-index: 10;
+    height: 28%;
+  }
+  .keyboard-overlay::-webkit-scrollbar { height: 8px; }
+  .keyboard-overlay::-webkit-scrollbar-track { background: #1a0d00; }
+  .keyboard-overlay::-webkit-scrollbar-thumb { background: #3d1f0a; border-radius: 4px; }
+
+  /* ── 钢琴键盘容器 ── */
+  .keyboard-wrap {
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-radius: 0 0 8px 8px;
+    border: 2px solid #3d1f0a;
+    border-top: none;
+    background: #0d0600;
+    padding: 0;
+    max-width: 100%;
+  }
+  .keyboard-wrap::-webkit-scrollbar { height: 8px; }
+  .keyboard-wrap::-webkit-scrollbar-track { background: #1a0d00; }
+  .keyboard-wrap::-webkit-scrollbar-thumb { background: #3d1f0a; border-radius: 4px; }
+
+  /* ── 标准钢琴键盘 ── */
+  .keyboard {
+    position: relative;
+    display: inline-flex;
+    height: 160px;
+    padding: 0;
+  }
+
+  /* 白键 */
+  .key.white {
+    width: 28px;
+    height: 160px;
+    background: linear-gradient(180deg, #f8f8f4 0%, #e8e8e0 95%, #d0d0c8 100%);
+    border: 1px solid #888;
+    border-top: none;
+    border-radius: 0 0 4px 4px;
+    position: relative;
+    z-index: 1;
+    cursor: pointer;
+    transition: background 0.05s;
+    box-shadow: inset 0 -3px 6px rgba(0,0,0,0.08);
+  }
+  .key.white.active {
+    background: linear-gradient(180deg, #60a5fa 0%, #3b82f6 100%);
+    box-shadow: 0 0 14px #60a5fa66, inset 0 -3px 6px rgba(0,0,0,0.1);
+  }
+
+  /* 黑键 */
   .key.black {
-    width: 26px; height: 70px; background: #1a1a1a;
-    margin: 0 -13px; z-index: 1; border-radius: 0 0 3px 3px;
+    width: 18px;
+    height: 100px;
+    background: linear-gradient(180deg, #2a2a2a 0%, #0a0a0a 60%, #000 100%);
+    border: 1px solid #000;
+    border-top: none;
+    border-radius: 0 0 3px 3px;
+    position: absolute;
+    z-index: 2;
+    cursor: pointer;
+    transition: background 0.05s;
+    box-shadow: inset 0 -3px 4px rgba(255,255,255,0.05), 0 2px 4px rgba(0,0,0,0.5);
   }
-  .key.active { background: #60a5fa; box-shadow: 0 0 14px #60a5fa66; }
-  .key.black.active { background: #3b82f6; }
+  .key.black.active {
+    background: linear-gradient(180deg, #3b82f6 0%, #1d4ed8 100%);
+    box-shadow: 0 0 14px #3b82f666;
+  }
+
+  /* C 音标记 */
+  .key.white[data-octave-mark]::after {
+    content: attr(data-octave-mark);
+    position: absolute;
+    bottom: 4px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 7px;
+    color: #999;
+    pointer-events: none;
+  }
+
   .log {
     font-size: 0.7rem; color: #444; margin-top: 1rem;
     max-height: 80px; overflow-y: auto; width: 360px; text-align: left;
@@ -61,7 +158,12 @@
 
 <button class="btn" id="btnTest" onclick="doTest()">🔊 测试: 弹一段即兴</button>
 
-<div class="keys" id="piano"></div>
+<div class="grand-piano">
+  <img class="piano-body-img" src="/static/grand_piano_top.jpg" alt="三角钢琴俯视图">
+  <div class="keyboard-overlay">
+    <div class="keyboard" id="piano"></div>
+  </div>
+</div>
 <div class="log" id="log"></div>
 
 <script src="https://unpkg.com/tone@15.0.4/build/Tone.js"></script>
@@ -80,8 +182,9 @@ let synth = null;
 let activeNotes = {};
 const sustainedNotes = new Set();  // 被踏板延持的音符
 let sustainPedal = false;
-const PIANO_START = 48, PIANO_END = 84;
+const PIANO_START = 21, PIANO_END = 108;  // A0 ~ C8, 标准88键
 const BLACK_KEYS = new Set([1, 3, 6, 8, 10]);
+const NOTE_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 
 // ---------- 日志 ----------
 function log(msg) {
@@ -101,11 +204,34 @@ function setStatus(cls, msg, info) {
 // ---------- 钢琴键盘 ----------
 function buildPiano() {
   const c = document.getElementById('piano');
+  let whiteIndex = 0;  // 白键计数器，用于定位黑键
+
   for (let m = PIANO_START; m <= PIANO_END; m++) {
-    const d = document.createElement('div');
-    d.className = `key ${BLACK_KEYS.has(m % 12) ? 'black' : 'white'}`;
-    d.dataset.midi = m;
-    c.appendChild(d);
+    const pc = m % 12;
+    const isBlack = BLACK_KEYS.has(pc);
+
+    if (!isBlack) {
+      // 白键
+      const d = document.createElement('div');
+      d.className = 'key white';
+      d.dataset.midi = m;
+      // 在 C 音上标注八度
+      if (pc === 0) {
+        const octave = Math.floor(m / 12) - 1;
+        d.dataset.octaveMark = 'C' + octave;
+      }
+      c.appendChild(d);
+      whiteIndex++;
+    } else {
+      // 黑键 — 绝对定位在两个白键之间
+      const d = document.createElement('div');
+      d.className = 'key black';
+      d.dataset.midi = m;
+      // 黑键宽度 18px，白键宽度 28px
+      // 黑键中心对齐到前一个白键的右边缘
+      d.style.left = (whiteIndex * 28 - 9) + 'px';
+      c.appendChild(d);
+    }
   }
 }
 

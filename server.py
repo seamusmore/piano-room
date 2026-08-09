@@ -71,6 +71,8 @@ class PianoServer:
         import os
         samples_path = os.path.join(os.path.dirname(__file__), "static", "samples")
         app.router.add_static("/samples", samples_path)
+        static_path = os.path.join(os.path.dirname(__file__), "static")
+        app.router.add_static("/static", static_path)
 
         # favicon 消除 404
         app.router.add_get("/favicon.ico", self._handle_favicon)

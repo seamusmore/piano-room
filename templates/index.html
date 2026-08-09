@@ -14,10 +14,12 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    min-height: 100vh;
-    padding: 1rem;
+    height: 100vh;
+    overflow: hidden;
+    padding: 0;
   }
-  .status-row { display: flex; align-items: center; gap: 1rem; margin-bottom: 0.5rem; }
+  }
+  .status-row { display: flex; align-items: center; justify-content: center; gap: 1rem; margin-bottom: 0.5rem; }
   .status { font-size: 2rem; }
   .dot { font-size: 1.2rem; margin-right: 0.3rem; }
   .connected .dot { color: #4ade80; }
@@ -32,11 +34,12 @@
   }
   .btn:hover { background: #252540; border-color: #60a5fa; }
 
-  /* ── 三角钢琴琴体（俯视图，已裁掉键盘） ── */
+  /* ── 三角钢琴琴体（俯视图） ── */
   .grand-piano {
     position: relative;
     display: inline-block;
     min-width: 100%;
+    transform: translateY(60px);
   }
 
   /* 琴体图片 — 不等比缩放：X拉宽包住键盘，Y压缩不顶边 */
@@ -65,6 +68,37 @@
   .keyboard-overlay::-webkit-scrollbar { height: 8px; }
   .keyboard-overlay::-webkit-scrollbar-track { background: #1a0d00; }
   .keyboard-overlay::-webkit-scrollbar-thumb { background: #3d1f0a; border-radius: 4px; }
+
+  /* 倒影 — 键盘正上方矮横条上的反射，红框位置 */
+  .keyboard-reflection {
+    position: absolute;
+    /* 从上往下68%~74%，即 bottom 约 26%~32%，中心 29% */
+    bottom: 43.1%;
+    left: 50%;
+    transform: translateX(-50%) scaleY(-1);  /* 垂直翻转 */
+    overflow: hidden;
+    z-index: 5;
+    height: 1.6%;  /* 矮矮的一条，红框高度约3% */
+    pointer-events: none;
+    opacity: 0.8;
+  }
+  .keyboard-reflection .keyboard {
+    position: relative;
+    display: inline-flex;
+    height: 160px;
+    filter: grayscale(0.5) brightness(0.7);
+  }
+
+  /* 覆盖在琴身上的 UI 元素（标题、状态、按钮） */
+  .piano-overlay-ui {
+    position: absolute;
+    top: 30%;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 20;
+    text-align: center;
+    pointer-events: auto;
+  }
 
   /* ── 钢琴键盘容器 ── */
   .keyboard-wrap {
@@ -140,26 +174,31 @@
   }
 
   .log {
-    font-size: 0.7rem; color: #444; margin-top: 1rem;
-    max-height: 80px; overflow-y: auto; width: 360px; text-align: left;
+    font-size: 0.7rem; color: #666;
+    max-height: 120px; overflow-y: auto; width: 280px; text-align: left;
+    position: absolute; top: 1rem; right: 1rem; z-index: 30;
+    background: rgba(10,10,15,0.7); border-radius: 6px; padding: 0.5rem;
+  }
   }
 </style>
 </head>
 <body>
 
-<div class="status-row">
-  <div class="status" id="status">
-    <span class="dot">●</span>
-    <span id="stateText">启动中...</span>
-  </div>
-</div>
-
-<div class="info" id="info"></div>
-
-<button class="btn" id="btnTest" onclick="doTest()">🔊 测试: 弹一段即兴</button>
-
 <div class="grand-piano">
   <img class="piano-body-img" src="/static/grand_piano_top.jpg" alt="三角钢琴俯视图">
+  <div class="piano-overlay-ui">
+    <div class="status-row">
+      <div class="status" id="status">
+        <span class="dot">●</span>
+        <span id="stateText">启动中...</span>
+      </div>
+    </div>
+    <div class="info" id="info"></div>
+    <button class="btn" id="btnTest" onclick="doTest()">🔊 测试: 弹一段即兴</button>
+  </div>
+  <div class="keyboard-reflection">
+    <div class="keyboard" id="piano-reflection"></div>
+  </div>
   <div class="keyboard-overlay">
     <div class="keyboard" id="piano"></div>
   </div>
@@ -202,37 +241,36 @@ function setStatus(cls, msg, info) {
 }
 
 // ---------- 钢琴键盘 ----------
-function buildPiano() {
-  const c = document.getElementById('piano');
-  let whiteIndex = 0;  // 白键计数器，用于定位黑键
+function buildPianoInto(container) {
+  let whiteIndex = 0;
 
   for (let m = PIANO_START; m <= PIANO_END; m++) {
     const pc = m % 12;
     const isBlack = BLACK_KEYS.has(pc);
 
     if (!isBlack) {
-      // 白键
       const d = document.createElement('div');
       d.className = 'key white';
       d.dataset.midi = m;
-      // 在 C 音上标注八度
       if (pc === 0) {
         const octave = Math.floor(m / 12) - 1;
         d.dataset.octaveMark = 'C' + octave;
       }
-      c.appendChild(d);
+      container.appendChild(d);
       whiteIndex++;
     } else {
-      // 黑键 — 绝对定位在两个白键之间
       const d = document.createElement('div');
       d.className = 'key black';
       d.dataset.midi = m;
-      // 黑键宽度 18px，白键宽度 28px
-      // 黑键中心对齐到前一个白键的右边缘
       d.style.left = (whiteIndex * 28 - 9) + 'px';
-      c.appendChild(d);
+      container.appendChild(d);
     }
   }
+}
+
+function buildPiano() {
+  buildPianoInto(document.getElementById('piano'));
+  buildPianoInto(document.getElementById('piano-reflection'));
 }
 
 function highlightKey(midi, on) {

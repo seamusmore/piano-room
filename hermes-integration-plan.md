@@ -93,22 +93,57 @@ LLM 自己做三层切分（与 HTML 方案的 PhraseChunker 对应）：
 
 切分不需要代码实现，LLM 在生成 MIDI 时自己决定每次工具调用推多少小节。
 
-## 诠释参数
+## 诠释参数（3.2 方案 — LLM 输出 personality，工具融合）
 
-每次推送可以携带诠释参数（personality），让每个乐句有不同的演奏风格：
+### 设计原则
+
+personality 由 LLM 显式输出，工具负责融合。LLM 对 personality 有完全控制权——传什么就是什么，工具不会擅自添加默认值。
+
+**绝对不允许传 None。** 每次调用 `piano_stream_seed` / `piano_stream_push` 必须显式传 personality 参数，哪怕全传 0。
+
+### 两种场景
+
+| 场景 | 传什么 | 工具行为 |
+|------|--------|----------|
+| 简单场景（和弦测试、调试） | 只传 events | 原样透传，不加任何修饰 |
+| 复杂场景（真实曲目） | events + personality + interpretation_map | 三层渲染（从粗到细） |
+
+### 三层渲染管线（复杂场景）
+
+```
+1. interpretation_map → 乐句级（rubato曲线、dynamics渐变、moments覆盖）
+2. personality → 逐音级（velvet_touch、left_hand_lag、sixth_hesitation、subito_intimacy）
+3. jitter → 随机抖动（非和弦事件），参数来自 personality
+```
+
+### personality 参数（8个字段）
 
 ```json
 {
-  "phrase_end_ritard": 0.15,      // 句尾渐慢
-  "left_hand_lag_ms": 20,         // 左手微滞后
-  "velvet_touch_bias": 3,         // 柔触键偏向
-  "subito_intimacy": 0.8,         // 突然亲密感
-  "hesitation_on_sixth_ms": 50,  // 第六度犹豫
-  "pedal_blur": 0.3               // 踏板模糊度
+  "phrase_end_ritard": 0.03,       // 句尾渐慢比例 0.0~0.05
+  "left_hand_lag_ms": 10,          // 左手延迟触键 0~20ms
+  "velvet_touch_bias": -3,         // 力度偏柔 -15~0
+  "subito_intimacy": 0.15,         // 突然降到pp的概率 0.0~0.3
+  "hesitation_on_sixth_ms": 30,    // 六级音犹豫 0~50ms
+  "pedal_blur": 0.3,               // 踏板不完全清 0.0~0.5
+  "velocity_jitter": 5,            // 力度随机抖动幅度（和弦自动跳过）
+  "timing_jitter_ms": 15           // 时值随机抖动毫秒（和弦自动跳过）
 }
 ```
 
-LLM 根据对乐句的情感理解，为每个乐句生成不同的诠释参数。这是"边想边弹"的核心价值——不是机械回放，而是每个乐句都有独立的情感表达。
+### 和弦保护
+
+同一 `time_ms` 的多个事件视为和弦，自动跳过 jitter，保证精确对齐。scheduler 批量弹出同 `time_ms` 事件一起推送，不逐个弹出。
+
+### 简单场景透传
+
+只传 events（不传 personality、不传 interpretation_map）→ interpreter 原样返回，personality=None，不调 `personality.apply()`，不加 jitter。用于和弦测试、调试、验证原始数据。
+
+### 历史教训
+
+- **personality 不受 LLM 控制** → 旧代码 api_handler 用服务端固定 `Personality()` 实例，忽略请求体的 `personality_params`。LLM 传不传都一样，personality 一定会生效。已修复：api_handler 从请求体读 `personality_params`，用 `Personality.from_dict()` 创建临时实例。
+- **jitter 硬编码** → 旧代码 `_render_minimal` 硬编码 `velocity_jitter: 3, timing_jitter_ms: 10`，不受 LLM 控制。已修复：jitter 参数纳入 personality，默认值为 0。
+- **和弦被加 jitter** → 旧代码对所有事件加 timing_jitter，和弦音被随机偏移变成分解和弦。已修复：和弦检测，跳过 jitter。
 
 ## 与 HTML 方案的关系
 

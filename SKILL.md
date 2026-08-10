@@ -30,6 +30,50 @@ description: "露娜钢琴房 — 逐乐句流式演奏指南。规定了如何�
 | `presets/sonatina_3.mid` | 小奏鸣曲 №3 |
 | `presets/sonatina_30706.mid` | 小奏鸣曲（单轨） |
 
+## 事件格式
+
+`piano_stream_seed` 和 `piano_stream_push` 的 `events` 参数是 JSON 数组，每个元素是一个音符事件：
+
+### note_on（按键）
+
+```json
+{
+  "type": "note_on",
+  "pitch": 60,          // MIDI 音高 (21~108, A0~C8)
+  "velocity": 80,       // 力度 (1~127)
+  "time_ms": 0,         // 绝对时间戳（从曲子开头算，毫秒）
+  "duration_ms": 500    // 持续时长（毫秒）
+}
+```
+
+### note_off（松键，可选）
+
+```json
+{
+  "type": "note_off",
+  "pitch": 60,
+  "time_ms": 500
+}
+```
+
+`piano_parse` 返回的 events 同时包含 `note_on` 和 `note_off`。但推送时 `note_on` 已带 `duration_ms`，scheduler 会据此自动调度松键，`note_off` 事件可省略。即兴演奏只需生成 `note_on` 事件。
+
+### 和弦
+
+同一 `time_ms` 的多个 `note_on` 事件视为和弦，scheduler 批量弹出，jitter 自动跳过。
+
+### 音高参考
+
+| MIDI | 音名 | 说明 |
+|------|------|------|
+| 21 | A0 | 钢琴最低音 |
+| 60 | C4 | 中央C |
+| 69 | A4 | 标准音高 440Hz |
+| 108 | C8 | 钢琴最高音 |
+
+白键：`pitch % 12` ∈ {0,2,4,5,7,9,11}（C,D,E,F,G,A,B）
+黑键：`pitch % 12` ∈ {1,3,6,8,10}（C#,D#,F#,G#,A#）
+
 ## 核心原则
 
 **逐乐句推送，不要一次性推全部音符。**

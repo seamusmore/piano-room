@@ -225,4 +225,17 @@ personality 8 个参数（力度偏柔、时值抖动、踏板模糊、句尾渐
 
 **修复**：选择器限定到 `#piano`：`document.querySelector('#piano .key[data-midi="..."]')`，确保只高亮真正的软键盘。
 
+### 2026-08-10：速度控制（tempo_scale）
+
+**背景**：personality 8 个参数只微调 velocity/timing/pedal，不改 time_ms。真正改变速度需要缩放时间戳。之前确认过极端风格对比（深夜独白 vs 兴奋明快）靠 BPM 差异，但速度控制未实现。
+
+**方案**：在 `piano_stream_seed` / `piano_stream_push` 工具加 `tempo_scale` 参数（浮点数，1.0=原速，0.5=半速，2.0=倍速）。
+
+**实现**：
+- `interpreter.py`：`render()` 在所有渲染步骤之前统一缩放 `time_ms` 和 `duration_ms`（`/= tempo_scale`），让 rubato/jitter 基于缩放后的时间工作
+- `api_handler.py`：`handle_start_stream` / `handle_phrase` 从请求体读 `tempo_scale`，默认 1.0
+- `controller.py`：`push_seed` / `push_phrase` 透传 `tempo_scale`
+- 插件 `__init__.py`：seed/push schema 加 `tempo_scale` 字段
+- 对即兴演奏和 MIDI 文件播放都适用
+
 **personality 范围限制移除**：代码本身只有 `clamp velocity [1,127]` 和 `time_ms >= 0` 防溢出，不限制方向。文档和注释中的范围限制（如 velvet_touch_bias `-15~0`）是过时文档，已全部删除。velvet_touch_bias 传正值可加重力度（已验证）。

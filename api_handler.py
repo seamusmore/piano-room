@@ -95,6 +95,7 @@ class ApiHandler:
             seed_events,
             personality=personality,
             interpretation_map=body.get("interpretation_map"),
+            tempo_scale=body.get("tempo_scale", 1.0),
         )
 
         # 3. 拿到浏览器 WS session_id
@@ -144,6 +145,7 @@ class ApiHandler:
             events,
             personality=personality,
             interpretation_map=body.get("interpretation_map"),
+            tempo_scale=body.get("tempo_scale", 1.0),
         )
 
         depth = await self.scheduler.feed_phrase(rendered)

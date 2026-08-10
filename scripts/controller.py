@@ -141,7 +141,7 @@ def parse_section(midi_path: str, start_ms: int, end_ms: int) -> dict:
     }
 
 
-def push_seed(events: list, personality: dict = None, interpretation_map: dict = None) -> dict:
+def push_seed(events: list, personality: dict = None, interpretation_map: dict = None, tempo_scale: float = None) -> dict:
     """推第一段到手指队列（seed模式）。events用绝对时间。"""
     payload = {
         "seed_phrase": events,
@@ -150,16 +150,20 @@ def push_seed(events: list, personality: dict = None, interpretation_map: dict =
         payload["personality_params"] = personality
     if interpretation_map:
         payload["interpretation_map"] = interpretation_map
+    if tempo_scale is not None:
+        payload["tempo_scale"] = tempo_scale
     return _post("/start_stream", payload)
 
 
-def push_phrase(events: list, personality: dict = None, interpretation_map: dict = None) -> dict:
+def push_phrase(events: list, personality: dict = None, interpretation_map: dict = None, tempo_scale: float = None) -> dict:
     """追加一段到手指队列。events用绝对时间。"""
     payload = {"events": events}
     if personality:
         payload["personality_params"] = personality
     if interpretation_map:
         payload["interpretation_map"] = interpretation_map
+    if tempo_scale is not None:
+        payload["tempo_scale"] = tempo_scale
     return _post("/phrase", payload)
 
 

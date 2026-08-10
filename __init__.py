@@ -81,6 +81,10 @@ PIANO_STREAM_SEED_SCHEMA = {
                 "type": "object",
                 "description": "可选。乐句级诠释图谱：rubato曲线、dynamics渐变、moments覆盖。复杂曲目时传。",
             },
+            "tempo_scale": {
+                "type": "number",
+                "description": "速度缩放因子。1.0=原速, 0.5=半速（慢一倍）, 2.0=倍速（快一倍）。不传默认1.0。",
+            },
         },
         "required": ["events"],
     },
@@ -111,6 +115,10 @@ PIANO_STREAM_PUSH_SCHEMA = {
                 "type": "object",
                 "description": "可选。乐句级诠释图谱，同 piano_stream_seed。",
             },
+            "tempo_scale": {
+                "type": "number",
+                "description": "速度缩放因子，同 piano_stream_seed。不传默认1.0。",
+            },
         },
         "required": ["events"],
     },
@@ -138,10 +146,10 @@ def _handle_parse(args, **kwargs) -> str:
     return json.dumps(parse_section(args.get("midi_path", ""), args.get("start_ms", 0), args.get("end_ms", 0)), ensure_ascii=False)
 
 def _handle_stream_seed(args, **kwargs) -> str:
-    return json.dumps(push_seed(args.get("events") or [], args.get("personality"), args.get("interpretation_map")), ensure_ascii=False)
+    return json.dumps(push_seed(args.get("events") or [], args.get("personality"), args.get("interpretation_map"), args.get("tempo_scale")), ensure_ascii=False)
 
 def _handle_stream_push(args, **kwargs) -> str:
-    return json.dumps(push_phrase(args.get("events") or [], args.get("personality"), args.get("interpretation_map")), ensure_ascii=False)
+    return json.dumps(push_phrase(args.get("events") or [], args.get("personality"), args.get("interpretation_map"), args.get("tempo_scale")), ensure_ascii=False)
 
 def _handle_stream_close(args, **kwargs) -> str:
     return json.dumps(close_stream(), ensure_ascii=False)

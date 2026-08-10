@@ -120,6 +120,12 @@ personality 是诠释参数，根据你对这个乐句的情感理解填写：
 - `hesitation_on_sixth_ms`：第六度犹豫（0-100ms）
 - `pedal_blur`：踏板模糊度（0-1）
 
+`tempo_scale` 是速度缩放因子（可选，默认1.0）：
+- 1.0 = 原速
+- 0.5 = 半速（慢一倍）
+- 2.0 = 倍速（快一倍）
+- 对即兴演奏和 MIDI 文件播放都适用，缩放所有 time_ms 和 duration_ms
+
 ### 第3步：逐句继续推送（并行模式）
 
 推完第1句后，**在同一个 response 里并行调用** `piano_stream_push`（推当前句）和 `piano_parse`（拿下一句）。Hermes 支持并行工具调用（线程池最多8并发），parse 和 push 同时执行，时间重叠，队列不会空。

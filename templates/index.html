@@ -280,7 +280,7 @@ function buildPiano() {
 }
 
 function highlightKey(midi, on) {
-  const el = document.querySelector(`.key[data-midi="${midi}"]`);
+  const el = document.querySelector(`#piano .key[data-midi="${midi}"]`);
   if (el) el.classList.toggle('active', on);
 }
 

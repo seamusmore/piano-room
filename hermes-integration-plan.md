@@ -217,4 +217,12 @@ personality 8 个参数（力度偏柔、时值抖动、踏板模糊、句尾渐
 - `SKILL.md`：即兴演奏改用 seed/push/close，明确标注 piano_play 已删除
 - `README.md`：工具表 8→7
 
+### 2026-08-10：键盘高亮误画到倒影修复
+
+**现象**：演奏时蓝色高亮画到了倒影（反光）区域，而非下方真正的软键盘上。
+
+**根因**：`highlightKey` 函数用 `document.querySelector('.key[data-midi="..."]')` 全局查询，倒影键盘 `#piano-reflection` 在 DOM 中排在 `#piano` 之前，`querySelector` 返回第一个匹配即倒影中的按键，高亮 class 被加到倒影元素上。
+
+**修复**：选择器限定到 `#piano`：`document.querySelector('#piano .key[data-midi="..."]')`，确保只高亮真正的软键盘。
+
 **personality 范围限制移除**：代码本身只有 `clamp velocity [1,127]` 和 `time_ms >= 0` 防溢出，不限制方向。文档和注释中的范围限制（如 velvet_touch_bias `-15~0`）是过时文档，已全部删除。velvet_touch_bias 传正值可加重力度（已验证）。

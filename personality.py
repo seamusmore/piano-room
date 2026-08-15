@@ -10,7 +10,7 @@ personality.py — 人格化参数引擎
   velvet_touch_bias: int     力度偏移（负=偏柔，正=加重）
   subito_intimacy: float     突然降到 pp 的概率
   hesitation_on_sixth_ms: int 六级音犹豫毫秒数
-  pedal_blur: float          踏板不完全清
+  pedal_extend_ms: int       延音踏板延长毫秒数（0=不踩踏板）
   velocity_jitter: int       力度随机抖动幅度
   timing_jitter_ms: int      时值随机抖动毫秒
 
@@ -37,7 +37,7 @@ class Personality:
         velvet_touch_bias: int = -3,
         subito_intimacy: float = 0.15,
         hesitation_on_sixth_ms: int = 30,
-        pedal_blur: float = 0.3,
+        pedal_extend_ms: int = 0,
         velocity_jitter: int = 0,
         timing_jitter_ms: int = 0,
     ):
@@ -46,7 +46,7 @@ class Personality:
         self.velvet_touch_bias = velvet_touch_bias
         self.subito_intimacy = subito_intimacy
         self.hesitation_on_sixth_ms = hesitation_on_sixth_ms
-        self.pedal_blur = pedal_blur
+        self.pedal_extend_ms = pedal_extend_ms
         self.velocity_jitter = velocity_jitter
         self.timing_jitter_ms = timing_jitter_ms
 
@@ -57,7 +57,7 @@ class Personality:
             "velvet_touch_bias": self.velvet_touch_bias,
             "subito_intimacy": self.subito_intimacy,
             "hesitation_on_sixth_ms": self.hesitation_on_sixth_ms,
-            "pedal_blur": self.pedal_blur,
+            "pedal_extend_ms": self.pedal_extend_ms,
             "velocity_jitter": self.velocity_jitter,
             "timing_jitter_ms": self.timing_jitter_ms,
         }
@@ -71,7 +71,7 @@ class Personality:
             velvet_touch_bias=d.get("velvet_touch_bias", defaults.velvet_touch_bias),
             subito_intimacy=d.get("subito_intimacy", defaults.subito_intimacy),
             hesitation_on_sixth_ms=d.get("hesitation_on_sixth_ms", defaults.hesitation_on_sixth_ms),
-            pedal_blur=d.get("pedal_blur", defaults.pedal_blur),
+            pedal_extend_ms=d.get("pedal_extend_ms", defaults.pedal_extend_ms),
             velocity_jitter=d.get("velocity_jitter", defaults.velocity_jitter),
             timing_jitter_ms=d.get("timing_jitter_ms", defaults.timing_jitter_ms),
         )
@@ -104,11 +104,11 @@ class Personality:
         if random.random() < self.subito_intimacy:
             event.velocity = max(10, event.velocity - random.randint(30, 50))
 
-        # 5. pedal_blur — 踏板不完全清（此项在浏览器端渲染，这里打标记）
-        # 对 note_off 事件无关，对 note_on 事件：如果同一 pitch 的前一个
-        # note_off 还没到但又 hit note_on，就是踏板效果。由 scheduler 处理。
+        # 5. pedal_extend_ms — 延音踏板延长（由 interpreter 在算 sustain_ms 时使用）
+        # sustain_ms = hold_ms + pedal_extend_ms
+        # 前端收到 sustain_ms 后调度 triggerRelease，release 后 Sampler 自然衰减 1.2s
         event.meta = getattr(event, 'meta', {})
-        event.meta["pedal_blur"] = self.pedal_blur
+        event.meta["pedal_extend_ms"] = self.pedal_extend_ms
 
         return event
 

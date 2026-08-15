@@ -49,7 +49,7 @@ class ApiHandler:
     # ---------- helper ----------
 
     def _dicts_to_events(self, raw: list) -> list:
-        """JSON dict 列表 → NoteEvent 列表"""
+        """JSON dict 列表 → NoteEvent 列表（原始，未渲染）"""
         from scheduler import NoteEvent
         events = []
         for e in raw:
@@ -58,7 +58,7 @@ class ApiHandler:
                 pitch=e.get("pitch", 60),
                 velocity=e.get("velocity", 64),
                 time_ms=e.get("time_ms", 0),
-                duration_ms=e.get("duration_ms", 500),
+                hold_ms=e.get("hold_ms", e.get("duration_ms", 500)),
             )
             events.append(ev)
         return events
@@ -87,16 +87,10 @@ class ApiHandler:
         self._state.personality_params = body.get("personality_params", {})
         self._state.development_map = body.get("development_map")
 
-        # 2. 渲染种子乐段（dict → NoteEvent）
+        # 2. 原始 seed events（不做 interpreter.render，延迟到 scheduler 弹出时渲染）
         raw_seed = body["seed_phrase"]
         seed_events = self._dicts_to_events(raw_seed)
         personality = self._get_personality(body)
-        rendered = self.interpreter.render(
-            seed_events,
-            personality=personality,
-            interpretation_map=body.get("interpretation_map"),
-            tempo_scale=body.get("tempo_scale", 1.0),
-        )
 
         # 3. 拿到浏览器 WS session_id
         ws_sid = self.ws_manager.first_session_id
@@ -108,17 +102,14 @@ class ApiHandler:
 
         # 4. 推 start 事件给浏览器（清空日志、重置状态、预热音频线程）
         from scheduler import NoteEvent
-        await self.ws_manager.push_event(ws_sid, NoteEvent(type="start", pitch=0, velocity=0, time_ms=0, duration_ms=0))
+        await self.ws_manager.push_event(ws_sid, NoteEvent(type="start", pitch=0, velocity=0, time_ms=0, hold_ms=0))
 
-        # 4.5 等待 AC 从休眠恢复 — 浏览器收到 start 后预热音频线程，
-        # AC 爬坡到满速约需 1~2 秒，等 1.5 秒后再开始推音符
-        await asyncio.sleep(1.5)
-
-        # 5. 起流模式，传给调度器
+        # 5. 起流模式，传给调度器（AC 预热在 scheduler._event_loop 内部做，
+        #    不阻塞 HTTP 响应，LLM 可立即开始生成 push1）
         sid = await self.scheduler.start_stream(
-            rendered,
+            seed_events,
             self.ws_manager,
-            personality=self.personality,
+            personality=personality,
             session_id=ws_sid,
         )
 
@@ -141,14 +132,8 @@ class ApiHandler:
         events = self._dicts_to_events(raw_events)
         personality = self._get_personality(body)
 
-        rendered = self.interpreter.render(
-            events,
-            personality=personality,
-            interpretation_map=body.get("interpretation_map"),
-            tempo_scale=body.get("tempo_scale", 1.0),
-        )
-
-        depth = await self.scheduler.feed_phrase(rendered)
+        # 原始 events + personality 直接入队，scheduler 弹出时才渲染（异步化）
+        depth = await self.scheduler.feed_phrase(events, personality=personality)
 
         return web.json_response({
             "status": "buffered",
@@ -221,7 +206,7 @@ class ApiHandler:
         """
         POST /api/play_events
         请求: {
-          "events": [{"type":"note_on","pitch":60,"velocity":80,"time_ms":0,"duration_ms":500}, ...],
+          "events": [{"type":"note_on","pitch":60,"velocity":80,"time_ms":0,"hold_ms":500}, ...],
           "session_id": "..."  // 可选，默认取第一个活跃 WS
         }
         响应: {"status": "streaming", "session_id": "...", "notes": N}
@@ -245,7 +230,7 @@ class ApiHandler:
                 pitch=e.get("pitch", 60),
                 velocity=e.get("velocity", 64),
                 time_ms=e.get("time_ms", 0),
-                duration_ms=e.get("duration_ms", 500),
+                hold_ms=e.get("hold_ms", e.get("duration_ms", 500)),
             )
             events.append(ev)
 
@@ -288,7 +273,7 @@ class ApiHandler:
             for pitch, vel in notes:
                 events.append(NoteEvent(
                     type="note_on", pitch=pitch, velocity=vel,
-                    time_ms=start_ms, duration_ms=1000,
+                    time_ms=start_ms, hold_ms=1000,
                 ))
 
         # 拿到浏览器 WS session_id，否则事件推不出去

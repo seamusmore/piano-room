@@ -348,10 +348,10 @@ let _perfStart = performance.now();
 function handleEvent(data) {
   _evtCount++;
   const _ts = (performance.now() - _perfStart).toFixed(1);
-  if (data.t === 'on' || data.t === 'off') log(`📩 WS[${_ts}ms]: ${data.t} n=${data.n} v=${data.v} d=${data.d}`);
+  if (data.t === 'on' || data.t === 'off') log(`📩 WS[${_ts}ms]: ${data.t} n=${data.n} v=${data.v} h=${data.h} s=${data.s}`);
 
   switch (data.t) {
-    case 'on':  noteOn(data.n, data.v || 80, data.d); break;
+    case 'on':  noteOn(data.n, data.v || 80, data.h || 0, data.s || data.h || 0); break;
     case 'off': noteOff(data.n); break;
     case 'pedal': setSustainPedal(data.v === 1); break;
     case 'start':
@@ -360,6 +360,8 @@ function handleEvent(data) {
       _perfStart = performance.now();
       document.getElementById('log').innerHTML = '';
       setStatus('connected', '演奏中 🎹', '');
+      // 清除残留高亮 + 重置计数器（防止上一曲遗留）
+      releaseAll();
       // 唤醒 AudioContext — 长时间静默后音频线程会休眠（currentTime 冻结但 state 仍 running）
       // resume() 对已 running 的 context 是 no-op，必须塞一个持续运行的音频事件才能保持线程活跃
       // Oscillator 跑 2 秒覆盖整个 1.5 秒等待期 + 前几个音符，volume=-100dB 几乎无声但不为零
@@ -374,7 +376,7 @@ function handleEvent(data) {
       log('🎵 新演奏开始');
       break;
     case 'end':
-      // 不调 releaseAll()——让音符按自己的 setTimeout(durationMs) 自然消逝
+      // 不调 releaseAll()——让音符按自己的 sustainMs setTimeout 自然消逝
       // 等最后一个音自然结束后更新 UI
       setTimeout(() => {
         setStatus('connected', '演奏结束 🌙', `共 ${_evtCount} 个事件`);
@@ -383,6 +385,7 @@ function handleEvent(data) {
       break;
     case 'pause': releaseAll(); setStatus('connected', '已暂停 ⏸', ''); break;
     case 'resume': setStatus('connected', '继续 🎹', ''); break;
+    case 'stop': releaseAll(); setStatus('connected', '已停止 ⏹', ''); log('⏹ 收到停止指令，已释放所有音符'); break;
     default: log(`❓ 未知事件: ${data.t}`);
   }
 }
@@ -390,7 +393,7 @@ function handleEvent(data) {
 // activeNotes[pitch] = { time: 音符触发时间, velocity: 力度 }
 // sustainedNotes: 被踏板延持的音符集合
 
-function noteOn(pitch, velocity, durationMs) {
+function noteOn(pitch, velocity, holdMs, sustainMs) {
   if (!synth) { log('⚠️ synth 未就绪，音符丢弃'); return; }
   if (Tone.context.state !== 'running') {
     log('🔓 AudioContext suspended, attempting resume...');
@@ -399,7 +402,6 @@ function noteOn(pitch, velocity, durationMs) {
   const freq = Tone.Frequency(pitch, 'midi').toFrequency();
   const now = Tone.now();
   const vel = velocity / 127;
-  const _schedTime = now;
 
   // 如果同一音高已在响，先释放旧的再触发
   if (activeNotes[pitch]) {
@@ -410,27 +412,32 @@ function noteOn(pitch, velocity, durationMs) {
   // triggerAttack 立即触发
   synth.triggerAttack(freq, now, vel);
   activeNotes[pitch] = { time: now, velocity: vel };
-  highlightKey(pitch, true);
-  log(`  🎹 noteOn pitch=${pitch} dur=${durationMs} now=${now.toFixed(3)} sched=${_schedTime.toFixed(3)} ctx=${Tone.context.state}`);
+  log(`  🎹 noteOn pitch=${pitch} hold=${holdMs} sustain=${sustainMs} now=${now.toFixed(3)} ctx=${Tone.context.state}`);
 
-  // 用 AudioContext 时间调度 release，不用 setTimeout(wall clock)
-  // AudioContext 刚启动时和 wall clock 不同步，setTimeout 会提前杀音
-  if (durationMs && durationMs > 0) {
-    const releaseTime = now + durationMs / 1000;
-    synth.triggerRelease(freq, releaseTime);
-    log(`  ⏰ schedRelease pitch=${pitch} at AC${releaseTime.toFixed(3)} (dur=${durationMs}ms)`);
+  // ---- 高亮：holdMs 后灭灯（手指抬起 = 键回弹）----
+  highlightKey(pitch, true);
+  if (holdMs && holdMs > 0) {
+    setTimeout(() => {
+      highlightKey(pitch, false);
+    }, holdMs);
   }
 
-  // setTimeout 只清理 JS 状态（activeNotes/键盘高亮），不碰音频
-  if (durationMs && durationMs > 0) {
+  // ---- 音频：sustainMs 后 triggerRelease（声音停止 = 手指+踏板延长结束）----
+  // release 后 Sampler 自然衰减 1.2s（固定参数）
+  if (sustainMs && sustainMs > 0) {
+    const releaseTime = now + sustainMs / 1000;
+    synth.triggerRelease(freq, releaseTime);
+    log(`  ⏰ schedRelease pitch=${pitch} at AC${releaseTime.toFixed(3)} (sustain=${sustainMs}ms)`);
+  }
+
+  // setTimeout 只清理 JS 状态（activeNotes），不碰音频和高亮
+  if (sustainMs && sustainMs > 0) {
     setTimeout(() => {
-      const _relTs = (performance.now() - _perfStart).toFixed(1);
       if (activeNotes[pitch] && activeNotes[pitch].time === now) {
         delete activeNotes[pitch];
-        highlightKey(pitch, false);
-        log(`  🧹 cleanup pitch=${pitch} at ${_relTs}ms`);
       }
-    }, durationMs);
+      log(`  🧹 cleanup pitch=${pitch} at ${(performance.now() - _perfStart).toFixed(1)}ms`);
+    }, sustainMs);
   }
 }
 
@@ -473,6 +480,8 @@ function releaseAll() {
   sustainedNotes.clear();
   for (const p of Object.keys(activeNotes)) highlightKey(Number(p), false);
   activeNotes = {};
+  // 强制清除所有残留高亮
+  document.querySelectorAll('#piano .key.active').forEach(el => el.classList.remove('active'));
 }
 
 // ---------- 测试 ----------

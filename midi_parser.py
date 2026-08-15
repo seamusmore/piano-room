@@ -66,7 +66,7 @@ class MidiParser:
         # 按绝对时间排序
         raw_events.sort(key=lambda e: e["abs_tick"])
 
-        # note_on → note_off 配对，计算 duration_ms
+        # note_on → note_off 配对，计算 hold_ms
         active: dict[int, dict] = {}  # pitch → {type, velocity, abs_tick}
         events: list[NoteEvent] = []
 
@@ -78,14 +78,14 @@ class MidiParser:
                     on = active.pop(r["pitch"])
                     time_ms = self._ticks_to_ms(0, on["abs_tick"], tempo_map)
                     off_time_ms = self._ticks_to_ms(0, r["abs_tick"], tempo_map)
-                    duration_ms = off_time_ms - time_ms
+                    hold_ms = off_time_ms - time_ms
 
                     events.append(NoteEvent(
                         type="note_on",
                         pitch=on["pitch"],
                         velocity=on["velocity"],
                         time_ms=time_ms,
-                        duration_ms=duration_ms,
+                        hold_ms=hold_ms,
                     ))
                     events.append(NoteEvent(
                         type="note_off",

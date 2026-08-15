@@ -125,7 +125,7 @@ personality 由 LLM 显式输出，工具负责融合。LLM 对 personality 有�
   "velvet_touch_bias": -3,         // 力度偏柔 -15~0
   "subito_intimacy": 0.15,         // 突然降到pp的概率 0.0~0.3
   "hesitation_on_sixth_ms": 30,    // 六级音犹豫 0~50ms
-  "pedal_blur": 0.3,               // 踏板不完全清 0.0~0.5
+  "pedal_extend_ms": 0,            // 延音踏板延长毫秒数 0=不踩踏板
   "velocity_jitter": 5,            // 力度随机抖动幅度（和弦自动跳过）
   "timing_jitter_ms": 15           // 时值随机抖动毫秒（和弦自动跳过）
 }
@@ -225,17 +225,50 @@ personality 8 个参数（力度偏柔、时值抖动、踏板模糊、句尾渐
 
 **修复**：选择器限定到 `#piano`：`document.querySelector('#piano .key[data-midi="..."]')`，确保只高亮真正的软键盘。
 
-### 2026-08-10：速度控制（tempo_scale）
-
-**背景**：personality 8 个参数只微调 velocity/timing/pedal，不改 time_ms。真正改变速度需要缩放时间戳。之前确认过极端风格对比（深夜独白 vs 兴奋明快）靠 BPM 差异，但速度控制未实现。
-
-**方案**：在 `piano_stream_seed` / `piano_stream_push` 工具加 `tempo_scale` 参数（浮点数，1.0=原速，0.5=半速，2.0=倍速）。
-
-**实现**：
-- `interpreter.py`：`render()` 在所有渲染步骤之前统一缩放 `time_ms` 和 `duration_ms`（`/= tempo_scale`），让 rubato/jitter 基于缩放后的时间工作
-- `api_handler.py`：`handle_start_stream` / `handle_phrase` 从请求体读 `tempo_scale`，默认 1.0
-- `controller.py`：`push_seed` / `push_phrase` 透传 `tempo_scale`
-- 插件 `__init__.py`：seed/push schema 加 `tempo_scale` 字段
-- 对即兴演奏和 MIDI 文件播放都适用
-
 **personality 范围限制移除**：代码本身只有 `clamp velocity [1,127]` 和 `time_ms >= 0` 防溢出，不限制方向。文档和注释中的范围限制（如 velvet_touch_bias `-15~0`）是过时文档，已全部删除。velvet_touch_bias 传正值可加重力度（已验证）。
+
+### 2026-08-15：双 duration 架构 + 异步渲染
+
+#### 问题：键盘蓝灯连成一片
+
+**现象**：演奏中键盘蓝灯越来越多，20+ 键同时亮起。用户截图反馈"有这么多手指吗"。
+
+**根因**：概念混淆。系统只有一个 `duration_ms`（note_on→note_off 间隔 = 声音持续时长），既用于音频 release 调度，又用于高亮灭灯计时。但 `duration_ms` 是**声音持续时长**（延音时长），不是**手指按键时长**。踩踏板时手指弹 100ms，音可延 1 秒。高亮跟 duration 走 = 键亮到声音消失，11 个长持续音叠加就"连成一片"。
+
+**用户给出的正确架构**：系统需要两个 duration：
+- `hold_ms`：手指按键时长，LLM 输出，控制高亮灭灯
+- `sustain_ms`：实际发声时长 = hold_ms + pedal_extend_ms，scheduler 弹出时合成，控制 triggerRelease
+
+用户原话："duration是钢琴延音的时长，不等于手指按在上面的时长"
+
+#### 改动
+
+| 文件 | 改动 |
+|---|---|
+| `controller.py` | `duration_ms` → `hold_ms`（note_on→note_off 间隔 = 手指按键时长） |
+| `personality.py` | `pedal_blur`（空壳从未使用）→ `pedal_extend_ms`（int，毫秒，默认 0） |
+| `scheduler.py` NoteEvent | `duration_ms` 拆为 `hold_ms` + `sustain_ms`；`to_dict()` 输出 `"h"` 和 `"s"` |
+| `scheduler.py` _event_loop | 弹出事件时调 `_render_event()`：personality.apply() + `sustain_ms = hold_ms + pedal_extend_ms` |
+| `api_handler.py` | 去掉 `interpreter.render()`，原始 events + personality 直接入队 |
+| `index.html` noteOn() | 接收 `holdMs` + `sustainMs`；高亮 `setTimeout(holdMs)` 灭灯；音频 `triggerRelease` 在 `sustainMs` 时刻 |
+
+**WS 事件格式**：`{"t":"on","n":pitch,"v":velocity,"h":hold_ms,"s":sustain_ms}`
+
+**不传 note_off**：note_off 在 MIDI 协议里是"声音停止"，前端收到会调 triggerRelease 杀音。用 hold_ms + sustain_ms 替代，不翻倍 output。
+
+#### 异步渲染优化
+
+push 工具原来在 HTTP 路径里调 `interpreter.render()`（personality 加工），LLM 要等渲染完才能收到响应。
+
+改为：api_handler 只做原始 events + personality 入队（微秒级），scheduler `_event_loop` 弹出事件时才做 personality 加工 + sustain_ms 计算。push 立即返回，LLM 可以立刻去加工下一段。
+
+```
+改造前：
+  LLM 调 push → HTTP 等待 → interpreter.render() → feed_phrase → 返回
+  （LLM 等渲染 + HTTP 往返）
+
+改造后：
+  LLM 调 push → HTTP 等待 → feed_phrase（原始 events + personality）→ 立即返回
+  （LLM 只等入队，微秒级）
+  后台 scheduler 播放线程：弹出事件 → _render_event() → 推给浏览器
+```

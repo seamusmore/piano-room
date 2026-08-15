@@ -81,7 +81,6 @@ class Interpreter:
         raw_events: list[NoteEvent],
         personality,
         interpretation_map: Optional[dict] = None,
-        tempo_scale: float = 1.0,
     ) -> list[NoteEvent]:
         """主渲染入口
         
@@ -90,24 +89,13 @@ class Interpreter:
         2. personality：逐音级（velvet_touch/left_hand_lag/sixth_hesitation/subito_intimacy）
         3. jitter：随机抖动（非和弦事件），参数来自 personality
         
-        tempo_scale: 速度缩放因子（1.0=原速, 0.5=半速, 2.0=倍速）。
-        在所有渲染步骤之前统一缩放 time_ms 和 duration_ms。
-        
-        简单场景（personality=None 且无 interpretation_map）→ 原样透传（含 tempo_scale）
+        简单场景（personality=None 且无 interpretation_map）→ 原样透传
         """
-        # tempo_scale 缩放（在渲染之前，让 rubato/jitter 基于缩放后的时间）
-        if tempo_scale != 1.0 and tempo_scale > 0:
-            raw_events = [NoteEvent(
-                type=e.type, pitch=e.pitch, velocity=e.velocity,
-                time_ms=int(e.time_ms / tempo_scale),
-                duration_ms=int(e.duration_ms / tempo_scale),
-            ) for e in raw_events]
-
         # 简单场景：无 personality 无 interpretation_map → 原样透传
         if personality is None and not interpretation_map:
             return [NoteEvent(
                 type=e.type, pitch=e.pitch, velocity=e.velocity,
-                time_ms=e.time_ms, duration_ms=e.duration_ms,
+                time_ms=e.time_ms, hold_ms=e.hold_ms,
             ) for e in raw_events]
 
         if not interpretation_map:
@@ -144,7 +132,7 @@ class Interpreter:
                 pitch=event.pitch,
                 velocity=event.velocity,
                 time_ms=event.time_ms,
-                duration_ms=event.duration_ms,
+                hold_ms=event.hold_ms,
             )
 
             phrase = self._find_phrase(ev.time_ms, phrases, phrase_ranges)
@@ -179,7 +167,7 @@ class Interpreter:
                     pitch=e.pitch,
                     velocity=e.velocity,
                     time_ms=e.time_ms,
-                    duration_ms=e.duration_ms,
+                    hold_ms=e.hold_ms,
                 )
                 ev = personality.apply(ev)
                 if not is_chord:

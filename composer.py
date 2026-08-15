@@ -120,7 +120,7 @@ class Composer:
                     pitch=pitch,
                     velocity=vel,
                     time_ms=time_ms,
-                    duration_ms=beat_duration - 50,
+                    hold_ms=beat_duration - 50,
                 ))
                 events.append(NoteEvent(
                     type="note_off",
@@ -137,7 +137,7 @@ class Composer:
                         pitch=bass,
                         velocity=vel + 5,
                         time_ms=time_ms,
-                        duration_ms=beat_duration * 4 - 100,
+                        hold_ms=beat_duration * 4 - 100,
                     ))
                     events.append(NoteEvent(
                         type="note_off",
@@ -152,7 +152,7 @@ class Composer:
                         pitch=inner,
                         velocity=vel - 10,
                         time_ms=time_ms,
-                        duration_ms=beat_duration - 50,
+                        hold_ms=beat_duration - 50,
                     ))
                     events.append(NoteEvent(
                         type="note_off",
@@ -224,7 +224,7 @@ class Composer:
                 pitch=pitch,
                 velocity=vel,
                 time_ms=time_ms,
-                duration_ms=beat_ms - 100,
+                hold_ms=beat_ms - 100,
             ))
             events.append(NoteEvent(
                 type="note_off",

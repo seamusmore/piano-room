@@ -43,8 +43,10 @@ journalctl --user -u piano-room -n 50 --no-pager
 │  │  大脑    │───▶│ Scheduler  │───▶│  WS Handler   │   │
 │  │ (LLM)   │    │ (deque队列)│    │ (推送到浏览器) │   │
 │  └─────────┘    └───────────┘    └────────────────┘   │
-│                                                       │
-│  API: /api/start_stream → /api/phrase → /api/close    │
+│                       │                               │
+│  API: /start_stream → /phrase → /close_stream         │
+│  渲染延迟到这里：弹出事件时做 personality 加工          │
+│  + sustain_ms 计算（不在 push 路径上）                 │
 └──────────────────────────────────────────────────────┘
                         │ WebSocket
                         ▼
@@ -52,8 +54,11 @@ journalctl --user -u piano-room -n 50 --no-pager
 │                   浏览器 (index.html)                 │
 │                                                       │
 │  WS 收事件 → Tone.Sampler 播放 → 键盘高亮              │
-│  事件: {"t":"on","n":60,"v":80,"d":500}               │
-│        {"t":"off","n":60}                             │
+│  事件: {"t":"on","n":60,"v":80,"h":500,"s":500}       │
+│    h=hold_ms (高亮灭灯)  s=sustain_ms (音频release)    │
+│  高亮: setTimeout(holdMs) 灭灯（手指抬起=键回弹）      │
+│  音频: triggerRelease 在 sustainMs 时刻                │
+│  release 后 Sampler 自然衰减 1.2s（固定参数）          │
 └──────────────────────────────────────────────────────┘
 ```
 
@@ -63,19 +68,9 @@ journalctl --user -u piano-room -n 50 --no-pager
 
 ## 可用乐谱
 
-统一存放在 `presets/` 目录下。现有曲目：
+统一存放在 `presets/` 目录下，共 21 首钢琴独奏 MIDI。常用曲目包括：卡农、致爱丽丝（完整版）、月光奏鸣曲、月光（德彪西）、托卡塔与赋格、The Entertainer、阿拉伯风格曲（德彪西）、小狗圆舞曲、裸体舞曲、爱的喜悦、巴赫谐谑曲、维瓦尔第冬、爱情故事、回忆（Cats Memory）、水边的阿狄丽娜（×2版）、哈农练习曲×2、Attwood小奏鸣曲、小奏鸣曲30706 等。
 
-| 文件名 | 曲目 |
-|--------|------|
-| `hanon_01.mid` | 哈农练习曲 №1 |
-| `fur_elise.mid` | 致爱丽丝 |
-| `fur_elise_classical.mid` | 致爱丽丝（古典版，18轨） |
-| `attwood_sonatina_g.mid` | Attwood G大调小奏鸣曲 |
-| `sonatina_2.mid` | 小奏鸣曲 №2 |
-| `sonatina_3.mid` | 小奏鸣曲 №3 |
-| `sonatina_30706.mid` | 小奏鸣曲（单轨） |
-
-新乐谱下载后放到 `presets/` 目录即可使用。
+新乐谱下载后放到 `presets/` 目录即可使用。**只放钢琴独奏 MIDI**，多轨合奏/合唱谱入库前检查 track_name，非 "Piano" 的删掉。
 
 ## 读谱能力
 
@@ -98,24 +93,49 @@ OMR 管线（已验证）：
 ```
 /mnt/piano-room/
 ├── server.py              # HTTP + WS 服务入口
-├── api_handler.py         # REST API 处理
+├── api_handler.py         # REST API 处理（原始 events + personality 入队，不调 interpreter.render）
 ├── ws_handler.py          # WebSocket 管理
-├── scheduler.py           # 手指调度器（FIFO 队列）
-├── interpreter.py         # 诠释层（力度/节奏/踏板）
-├── personality.py         # 人格参数（触键风格）
+├── scheduler.py           # 手指调度器（FIFO 队列 + 弹出时渲染 _render_event）
+├── interpreter.py         # 诠释层（力度/节奏，保留供其他调用方）
+├── personality.py         # 人格参数（触键风格 + pedal_extend_ms 延音踏板）
 ├── midi_parser.py         # MIDI 文件解析
 ├── chord_theory.py        # 和声理论
 ├── composer.py            # 即兴作曲
-├── presets/               # MIDI 乐谱文件
+├── presets/               # MIDI 乐谱文件（21首钢琴独奏）
 ├── templates/
 │   └── index.html         # 浏览器播放页面 (Tone.js)
 ├── static/
 │   └── samples/           # Salamander 钢琴采样 (不纳入 git)
 ├── venv/                  # Python 虚拟环境 (不纳入 git)
 ├── oemer_venv/            # OMR 工具独立 venv (不纳入 git)
-├── hermes-integration-plan.md  # Hermes 集成方案
+├── hermes-integration-plan.md  # Hermes 集成方案（工程实现文档）
 └── piano-stream-architecture.html  # 完整技术方案（独立 LLM 场景）
+
+~/.hermes/plugins/piano-room/
+├── __init__.py            # 插件入口（注册 7 个工具）
+├── SKILL.md               # 演奏指南（bundled skill）
+└── scripts/
+    └── controller.py      # 工具实现（parse_section + push_seed + push_phrase）
 ```
+
+### 双 duration 架构
+
+系统有两个时长维度，彻底分离：
+
+| | hold_ms | sustain_ms |
+|---|---|---|
+| 含义 | 手指按键时长 | 实际发声时长 |
+| 谁产出 | LLM push 出来 | scheduler 弹出时合成 |
+| 控制什么 | 高亮灭灯 | triggerRelease 时机 |
+| 公式 | — | hold_ms + pedal_extend_ms |
+
+- 不踩踏板：sustain_ms = hold_ms，松手即 release，Sampler 自然衰减 1.2s
+- 踩踏板：sustain_ms = hold_ms + pedal_extend_ms，松手后延长
+- 不传 note_off（会杀音 + 翻倍 output），用 hold_ms + sustain_ms 替代
+
+### 异步渲染
+
+push 时只入队（微秒级），scheduler 播放线程弹出事件时才做 personality 加工 + sustain_ms 计算。LLM 不等渲染完成，立即返回去加工下一段。
 
 ## Hermes 插件
 

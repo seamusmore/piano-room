@@ -22,6 +22,10 @@ import os
 API_BASE = "http://127.0.0.1:8768/api"
 PIANO_DIR = "/mnt/piano-room"
 
+# 内存缓存：parse 解析后存这里，seed/push 按 phrase_index 从这里取 events
+# 这样 LLM 的 push 调用只需传 phrase_index + personality，不用重写 events JSON
+_last_parsed_phrases = None  # [{index, start_ms, end_ms, events: [...]}]
+
 
 def _post(path: str, data: dict = None) -> dict:
     url = f"{API_BASE}{path}"
@@ -49,11 +53,11 @@ def _get(path: str) -> dict:
         return {"error": str(e)}
 
 
-def parse_section(midi_path: str, start_ms: int, end_ms: int) -> dict:
+def parse_section(midi_path: str) -> dict:
     """
-    解析 MIDI 的指定时间段，返回原始音符列表。
-    输出: {note_ons, total_events, section_duration_ms, events: [...]}
-    events 中的 time_ms 是绝对时间（0~60000），可用于直接推入手指队列。
+    解析 MIDI 全曲，自动断句，返回按乐句分组的 events。
+    输出: {total_phrases, phrases: [{index, start_ms, end_ms, events: [...]}]}
+    events 只含 note_on（带 hold_ms），不含 note_off。
     """
     import sys
     sys.path.insert(0, PIANO_DIR)
@@ -62,10 +66,7 @@ def parse_section(midi_path: str, start_ms: int, end_ms: int) -> dict:
     mid = mido.MidiFile(os.path.join(PIANO_DIR, midi_path))
     tpb = mid.ticks_per_beat
     tempo = 500000
-    for t in mid.tracks:
-        for m in t:
-            if m.type == "set_tempo":
-                tempo = m.tempo
+    numerator = 4  # 默认 4/4
 
     raw = []
     tempo_map = {0: tempo}
@@ -78,9 +79,10 @@ def parse_section(midi_path: str, start_ms: int, end_ms: int) -> dict:
                 is_piano = True
             if m.type == "set_tempo":
                 tempo_map[at] = m.tempo
+            if m.type == "time_signature":
+                numerator = m.numerator
         if not is_piano:
             continue
-        # 每个 track 独立配对 note_on/note_off，避免跨 track 串音
         at = 0
         track_active = {}
         track_events = []
@@ -114,35 +116,103 @@ def parse_section(midi_path: str, start_ms: int, end_ms: int) -> dict:
             ms += int((lt / 1_000_000) * ((tk - cur) / tpb) * 1000)
         return ms
 
+    # 生成全曲 events（只有 note_on + hold_ms）
+    # hold_ms = 手指按键时长（note_on 到 note_off 的间隔）
+    # sustain_ms 不在这里算，留给 interpreter 加工 personality 时计算
     events = []
     for r in raw:
         if r["t"] == "on":
             on_ms = tk2ms(r["tk"])
             events.append({"type": "note_on", "pitch": r["n"],
-                           "velocity": r["v"], "time_ms": on_ms, "duration_ms": 0})
+                           "velocity": r["v"], "time_ms": on_ms, "hold_ms": 0})
         elif r["t"] == "off":
             off_ms = tk2ms(r["tk"])
-            # 找到最近的同音高 on 事件，补上 duration
             for e in reversed(events):
-                if e["pitch"] == r["n"] and e["duration_ms"] == 0:
-                    e["duration_ms"] = max(off_ms - e["time_ms"], 30)
+                if e["pitch"] == r["n"] and e["hold_ms"] == 0:
+                    e["hold_ms"] = max(off_ms - e["time_ms"], 30)
                     break
-            events.append({"type": "note_off", "pitch": r["n"], "time_ms": off_ms})
     events.sort(key=lambda e: e["time_ms"])
 
-    section = [e for e in events if start_ms <= e["time_ms"] < end_ms]
-    return {
-        "section_start_ms": start_ms,
-        "section_end_ms": end_ms,
-        "section_duration_ms": end_ms - start_ms,
-        "note_ons": len([e for e in section if e["type"] == "note_on"]),
-        "total_events": len(section),
-        "events": section,
+    if not events:
+        return {"total_phrases": 0, "phrases": []}
+
+    total_ms = max(e["time_ms"] + e.get("hold_ms", 0) for e in events)
+
+    # 断句：按小节边界，默认每 4 小节一句，长音优先断，兜底 8 小节
+    bar_ticks = tpb * numerator
+    bar_ms = tk2ms(bar_ticks)
+    if bar_ms <= 0:
+        bar_ms = 2000  # 兜底 2 秒/小节
+
+    # 检测长音位置（>500ms 的音符结束时间，用于优先断句）
+    long_note_ends = set()
+    for e in events:
+        if e.get("hold_ms", 0) > 500:
+            end_ms = e["time_ms"] + e["hold_ms"]
+            # 对齐到最近的小节边界
+            bar_idx = round(end_ms / bar_ms)
+            long_note_ends.add(bar_idx * bar_ms)
+
+    total_bars = int(total_ms / bar_ms) + 1
+    phrases = []
+    bar_start = 0
+
+    while bar_start < total_bars:
+        # 默认 4 小节，兜底 8 小节
+        bar_end = min(bar_start + 4, total_bars)
+        if bar_end - bar_start > 8:
+            bar_end = bar_start + 8
+
+        # 长音优先：在 2~4 小节范围内找长音结束点
+        for b in range(bar_start + 2, bar_end):
+            bms = b * bar_ms
+            if bms in long_note_ends:
+                bar_end = b
+                break
+
+        start_ms = bar_start * bar_ms
+        end_ms = min(bar_end * bar_ms, total_ms)
+        phrase_events = [e for e in events if start_ms <= e["time_ms"] < end_ms]
+
+        if phrase_events:
+            phrases.append({
+                "index": len(phrases),
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "events": phrase_events,
+            })
+
+        bar_start = bar_end
+
+    result = {
+        "total_phrases": len(phrases),
+        "phrases": phrases,
     }
 
+    # 存内存缓存，供后续 seed/push 按 phrase_index 取 events
+    global _last_parsed_phrases
+    _last_parsed_phrases = phrases
 
-def push_seed(events: list, personality: dict = None, interpretation_map: dict = None, tempo_scale: float = None) -> dict:
-    """推第一段到手指队列（seed模式）。events用绝对时间。"""
+    return result
+
+
+def _get_phrase_events(phrase_index: int) -> list:
+    """从内存缓存按 phrase_index 取 events。找不到时返回空列表。"""
+    if _last_parsed_phrases is None:
+        return []
+    for p in _last_parsed_phrases:
+        if p["index"] == phrase_index:
+            return p["events"]
+    return []
+
+
+def push_seed(events: list = None, personality: dict = None, interpretation_map: dict = None, phrase_index: int = None) -> dict:
+    """推第一段到手指队列（seed模式）。events用绝对时间。
+    可传 events（旧模式），或传 phrase_index 从内存缓存自动取 events（新模式）。"""
+    if events is None and phrase_index is not None:
+        events = _get_phrase_events(phrase_index)
+    if not events:
+        return {"error": "No events provided. Pass events directly or call piano_parse first."}
     payload = {
         "seed_phrase": events,
     }
@@ -150,20 +220,21 @@ def push_seed(events: list, personality: dict = None, interpretation_map: dict =
         payload["personality_params"] = personality
     if interpretation_map:
         payload["interpretation_map"] = interpretation_map
-    if tempo_scale is not None:
-        payload["tempo_scale"] = tempo_scale
     return _post("/start_stream", payload)
 
 
-def push_phrase(events: list, personality: dict = None, interpretation_map: dict = None, tempo_scale: float = None) -> dict:
-    """追加一段到手指队列。events用绝对时间。"""
+def push_phrase(events: list = None, personality: dict = None, interpretation_map: dict = None, phrase_index: int = None) -> dict:
+    """追加一段到手指队列。events用绝对时间。
+    可传 events（旧模式），或传 phrase_index 从内存缓存自动取 events（新模式）。"""
+    if events is None and phrase_index is not None:
+        events = _get_phrase_events(phrase_index)
+    if not events:
+        return {"error": "No events provided. Pass events directly or call piano_parse first."}
     payload = {"events": events}
     if personality:
         payload["personality_params"] = personality
     if interpretation_map:
         payload["interpretation_map"] = interpretation_map
-    if tempo_scale is not None:
-        payload["tempo_scale"] = tempo_scale
     return _post("/phrase", payload)
 
 

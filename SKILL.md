@@ -96,20 +96,20 @@ piano_stream_close → 收尾
 
 ## 演奏流程
 
-### 第1步：获取乐谱
+### 第1步：解析全曲
 
-用 `piano_parse` 解析 MIDI 文件，指定时间段。一次只解析一个乐句的范围（4-8小节），不要一次性解析整首曲子。
+用 `piano_parse` 解析 MIDI 文件，一次解析全曲。parse 自动断句，把 events 存入内存缓存，返回全曲结构供 LLM 理解。
 
 ```
-piano_parse(midi_path="presets/hanon_01.mid", start_ms=0, end_ms=8000)
+piano_parse(midi_path="presets/hanon_01.mid")
 ```
 
 ### 第2步：推第一乐句，启动播放
 
-拿到第1乐句的 events 后，调用 `piano_stream_seed` 推送并启动播放：
+为第0句生成 personality，用 phrase_index 模式推送（不传 events，工具从内存缓存取）：
 
 ```
-piano_stream_seed(events=<第1乐句events>, personality={...})
+piano_stream_seed(phrase_index=0, personality={...})
 ```
 
 personality 是诠释参数，根据你对这个乐句的情感理解填写：
@@ -120,26 +120,20 @@ personality 是诠释参数，根据你对这个乐句的情感理解填写：
 - `hesitation_on_sixth_ms`：第六度犹豫（0-100ms）
 - `pedal_blur`：踏板模糊度（0-1）
 
-`tempo_scale` 是速度缩放因子（可选，默认1.0）：
-- 1.0 = 原速
-- 0.5 = 半速（慢一倍）
-- 2.0 = 倍速（快一倍）
-- 对即兴演奏和 MIDI 文件播放都适用，缩放所有 time_ms 和 duration_ms
+### 第3步：逐句继续推送
 
-### 第3步：逐句继续推送（并行模式）
-
-推完第1句后，**在同一个 response 里并行调用** `piano_stream_push`（推当前句）和 `piano_parse`（拿下一句）。Hermes 支持并行工具调用（线程池最多8并发），parse 和 push 同时执行，时间重叠，队列不会空。
+推完第1句后，立刻推送下一句。**乐谱演奏只传 phrase_index + personality，不传 events。**
 
 ```
-第1轮: piano_parse(第1句) → 等返回
-第2轮: piano_stream_seed(第1句) + piano_parse(第2句)    ← 同一response并行
-第3轮: piano_stream_push(第2句) + piano_parse(第3句)     ← 同一response并行
-第4轮: piano_stream_push(第3句) + piano_parse(第4句)     ← 同一response并行
+第1轮: piano_parse(midi_path) → 拿到全曲结构，events 缓存到内存
+第2轮: piano_stream_seed(phrase_index=0, personality={...})
+第3轮: piano_stream_push(phrase_index=1, personality={...})
+第4轮: piano_stream_push(phrase_index=2, personality={...})
 ...
-最后一轮: piano_stream_push(最后一句) + piano_stream_close()  ← 同一response并行
+最后一轮: piano_stream_push(phrase_index=N, personality={...}) + piano_stream_close()
 ```
 
-**关键：不要串行等待。** 不要等 push 返回了才 parse 下一句——那样队列会空，弹琴会断。每次 push 的同时并行 parse 下一句，保证队列里始终有缓冲。
+**关键：不要等 push 返回了才推下一句——立刻推下一句，钢琴服务队列会缓冲。**
 
 ### 第4步：收尾
 
@@ -162,7 +156,7 @@ piano_stream_close()
 ## 重要约束
 
 - **不要写脚本推送 MIDI** — 直接用工具调用，一个乐句一个工具调用
-- **不要一次性 parse 整首曲子再全推** — 逐乐句 parse + push
+- **乐谱演奏只传 phrase_index，不传 events** — events 由 parse 存内存，push 工具自己取。只有即兴演奏才传 events
 - **每次推送的是绝对时间** — events 里的 time_ms 是从曲子开头算的绝对时间，不是从乐句开头
 - **推完第一句不要等弹完再推第二句** — 立刻推下一句，钢琴服务队列会缓冲
 - **每个乐句可以有不同的 personality** — 根据情感理解独立设置诠释参数

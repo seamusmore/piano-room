@@ -41,27 +41,29 @@ PIANO_STATUS_SCHEMA = {
 
 PIANO_PARSE_SCHEMA = {
     "name": "piano_parse",
-    "description": "解析MIDI文件的指定时间段，返回该段的原始音符列表（带绝对时间）。大脑看乐谱用。",
+    "description": "解析MIDI全曲，自动断句，返回按乐句分组的events。准备阶段调用一次即可。",
     "parameters": {
         "type": "object",
         "properties": {
             "midi_path": {"type": "string", "description": "MIDI文件路径，如 presets/hanon_01.mid"},
-            "start_ms": {"type": "integer", "description": "开始时间（毫秒）"},
-            "end_ms": {"type": "integer", "description": "结束时间（毫秒）"},
         },
-        "required": ["midi_path", "start_ms", "end_ms"],
+        "required": ["midi_path"],
     },
 }
 
 PIANO_STREAM_SEED_SCHEMA = {
     "name": "piano_stream_seed",
-    "description": "推第一段到手指队列，启动演奏。events需保持绝对时间。简单场景只传events（原样透传）。复杂场景同时传personality和interpretation_map（三层渲染）。",
+    "description": "推第一段到手指队列，启动演奏。推荐用 phrase_index 模式（先 piano_parse 缓存 events，这里只传 index + personality）。也可直接传 events（旧模式）。简单场景只传 phrase_index（原样透传）。复杂场景同时传 personality（三层渲染）。",
     "parameters": {
         "type": "object",
         "properties": {
+            "phrase_index": {
+                "type": "integer",
+                "description": "乐句索引（0~total_phrases-1）。推荐用法：piano_parse 后用 index 取 events，不用重写。必须先调过 piano_parse。",
+            },
             "events": {
                 "type": "array",
-                "description": "音符事件列表（绝对时间），从 piano_parse 工具的 events 字段获取",
+                "description": "音符事件列表（绝对时间）。旧模式直接传 events。新模式用 phrase_index 替代。",
             },
             "personality": {
                 "type": "object",
@@ -81,22 +83,25 @@ PIANO_STREAM_SEED_SCHEMA = {
                 "type": "object",
                 "description": "可选。乐句级诠释图谱：rubato曲线、dynamics渐变、moments覆盖。复杂曲目时传。",
             },
-            "tempo_scale": {
-                "type": "number",
-                "description": "速度缩放因子。1.0=原速, 0.5=半速（慢一倍）, 2.0=倍速（快一倍）。不传默认1.0。",
-            },
         },
-        "required": ["events"],
+        "required": [],
     },
 }
 
 PIANO_STREAM_PUSH_SCHEMA = {
     "name": "piano_stream_push",
-    "description": "追加一段到手指队列（phrase模式）。events需保持绝对时间。personality和interpretation_map同seed。",
+    "description": "追加一段到手指队列（phrase模式）。推荐用 phrase_index 模式（piano_parse 已缓存 events，这里只传 index + personality）。也可直接传 events（旧模式）。",
     "parameters": {
         "type": "object",
         "properties": {
-            "events": {"type": "array", "description": "音符事件列表（绝对时间）"},
+            "phrase_index": {
+                "type": "integer",
+                "description": "乐句索引（0~total_phrases-1）。推荐用法：从内存缓存取 events，不用重写。必须先调过 piano_parse。",
+            },
+            "events": {
+                "type": "array",
+                "description": "音符事件列表（绝对时间）。旧模式直接传 events。新模式用 phrase_index 替代。",
+            },
             "personality": {
                 "type": "object",
                 "description": "诠释参数，同 piano_stream_seed 的 personality",
@@ -115,12 +120,8 @@ PIANO_STREAM_PUSH_SCHEMA = {
                 "type": "object",
                 "description": "可选。乐句级诠释图谱，同 piano_stream_seed。",
             },
-            "tempo_scale": {
-                "type": "number",
-                "description": "速度缩放因子，同 piano_stream_seed。不传默认1.0。",
-            },
         },
-        "required": ["events"],
+        "required": [],
     },
 }
 
@@ -143,13 +144,13 @@ def _handle_status(args, **kwargs) -> str:
     return json.dumps(status(), ensure_ascii=False)
 
 def _handle_parse(args, **kwargs) -> str:
-    return json.dumps(parse_section(args.get("midi_path", ""), args.get("start_ms", 0), args.get("end_ms", 0)), ensure_ascii=False)
+    return json.dumps(parse_section(args.get("midi_path", "")), ensure_ascii=False)
 
 def _handle_stream_seed(args, **kwargs) -> str:
-    return json.dumps(push_seed(args.get("events") or [], args.get("personality"), args.get("interpretation_map"), args.get("tempo_scale")), ensure_ascii=False)
+    return json.dumps(push_seed(args.get("events"), args.get("personality"), args.get("interpretation_map"), args.get("phrase_index")), ensure_ascii=False)
 
 def _handle_stream_push(args, **kwargs) -> str:
-    return json.dumps(push_phrase(args.get("events") or [], args.get("personality"), args.get("interpretation_map"), args.get("tempo_scale")), ensure_ascii=False)
+    return json.dumps(push_phrase(args.get("events"), args.get("personality"), args.get("interpretation_map"), args.get("phrase_index")), ensure_ascii=False)
 
 def _handle_stream_close(args, **kwargs) -> str:
     return json.dumps(close_stream(), ensure_ascii=False)

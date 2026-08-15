@@ -53,7 +53,7 @@ PIANO_PARSE_SCHEMA = {
 
 PIANO_STREAM_SEED_SCHEMA = {
     "name": "piano_stream_seed",
-    "description": "推第一段到手指队列，启动演奏。推荐用 phrase_index 模式（先 piano_parse 缓存 events，这里只传 index + personality）。也可直接传 events（旧模式）。简单场景只传 phrase_index（原样透传）。复杂场景同时传 personality（三层渲染）。",
+    "description": "推第一段到手指队列，启动演奏。推荐用 phrase_index 模式（先 piano_parse 缓存 events，这里只传 index + personality）。也可直接传 events（旧模式）。简单场景只传 phrase_index（原样透传）。复杂场景同时传 personality（三层渲染）。tempo_scale 控制变速（1.0=原速, 0.75=3/4速度, 0.5=半速）。",
     "parameters": {
         "type": "object",
         "properties": {
@@ -74,7 +74,7 @@ PIANO_STREAM_SEED_SCHEMA = {
                     "velvet_touch_bias": {"type": "integer", "description": "力度偏柔偏移 -15~0"},
                     "subito_intimacy": {"type": "number", "description": "突然降到pp的概率 0.0~0.3"},
                     "hesitation_on_sixth_ms": {"type": "integer", "description": "六级音犹豫毫秒 0~50"},
-                    "pedal_blur": {"type": "number", "description": "踏板不完全清 0.0~0.5"},
+                    "pedal_extend_ms": {"type": "integer", "description": "踏板延音毫秒，加到 hold_ms 上算 sustain_ms"},
                     "velocity_jitter": {"type": "integer", "description": "力度随机抖动幅度，和弦自动跳过"},
                     "timing_jitter_ms": {"type": "integer", "description": "时值随机抖动毫秒，和弦自动跳过"},
                 },
@@ -83,6 +83,10 @@ PIANO_STREAM_SEED_SCHEMA = {
                 "type": "object",
                 "description": "可选。乐句级诠释图谱：rubato曲线、dynamics渐变、moments覆盖。复杂曲目时传。",
             },
+            "tempo_scale": {
+                "type": "number",
+                "description": "速度缩放因子。1.0=原速（默认），0.75=慢25%，0.5=半速，2.0=倍速。后端入队时 time_ms/hold_ms 除以此值实现变速。",
+            },
         },
         "required": [],
     },
@@ -90,7 +94,7 @@ PIANO_STREAM_SEED_SCHEMA = {
 
 PIANO_STREAM_PUSH_SCHEMA = {
     "name": "piano_stream_push",
-    "description": "追加一段到手指队列（phrase模式）。推荐用 phrase_index 模式（piano_parse 已缓存 events，这里只传 index + personality）。也可直接传 events（旧模式）。",
+    "description": "追加一段到手指队列（phrase模式）。推荐用 phrase_index 模式（piano_parse 已缓存 events，这里只传 index + personality）。也可直接传 events（旧模式）。tempo_scale 需与 seed 时一致。",
     "parameters": {
         "type": "object",
         "properties": {
@@ -111,7 +115,7 @@ PIANO_STREAM_PUSH_SCHEMA = {
                     "velvet_touch_bias": {"type": "integer"},
                     "subito_intimacy": {"type": "number"},
                     "hesitation_on_sixth_ms": {"type": "integer"},
-                    "pedal_blur": {"type": "number"},
+                    "pedal_extend_ms": {"type": "integer"},
                     "velocity_jitter": {"type": "integer"},
                     "timing_jitter_ms": {"type": "integer"},
                 },
@@ -119,6 +123,10 @@ PIANO_STREAM_PUSH_SCHEMA = {
             "interpretation_map": {
                 "type": "object",
                 "description": "可选。乐句级诠释图谱，同 piano_stream_seed。",
+            },
+            "tempo_scale": {
+                "type": "number",
+                "description": "速度缩放因子，需与 seed 时的值一致。默认 1.0。",
             },
         },
         "required": [],
@@ -147,10 +155,10 @@ def _handle_parse(args, **kwargs) -> str:
     return json.dumps(parse_section(args.get("midi_path", "")), ensure_ascii=False)
 
 def _handle_stream_seed(args, **kwargs) -> str:
-    return json.dumps(push_seed(args.get("events"), args.get("personality"), args.get("interpretation_map"), args.get("phrase_index")), ensure_ascii=False)
+    return json.dumps(push_seed(args.get("events"), args.get("personality"), args.get("interpretation_map"), args.get("phrase_index"), args.get("tempo_scale", 1.0)), ensure_ascii=False)
 
 def _handle_stream_push(args, **kwargs) -> str:
-    return json.dumps(push_phrase(args.get("events"), args.get("personality"), args.get("interpretation_map"), args.get("phrase_index")), ensure_ascii=False)
+    return json.dumps(push_phrase(args.get("events"), args.get("personality"), args.get("interpretation_map"), args.get("phrase_index"), args.get("tempo_scale", 1.0)), ensure_ascii=False)
 
 def _handle_stream_close(args, **kwargs) -> str:
     return json.dumps(close_stream(), ensure_ascii=False)

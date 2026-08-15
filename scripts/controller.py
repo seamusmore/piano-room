@@ -184,6 +184,30 @@ def parse_section(midi_path: str) -> dict:
 
         bar_start = bar_end
 
+    # 断句后合并短句：如果某句时长 < 8000ms，继续吸收下一句直到 >= 8000ms 或没有下一句
+    MIN_PHRASE_MS = 8000
+    merged_phrases = []
+    i = 0
+    while i < len(phrases):
+        cur = phrases[i]
+        cur_events = list(cur["events"])
+        cur_end = cur["end_ms"]
+        # 不断吸收下一句直到时长 >= 8000ms 或没有下一句
+        while (cur_end - cur["start_ms"]) < MIN_PHRASE_MS and i + 1 < len(phrases):
+            nxt = phrases[i + 1]
+            cur_events.extend(nxt["events"])
+            cur_end = nxt["end_ms"]
+            i += 1
+        merged_phrases.append({
+            "index": len(merged_phrases),
+            "start_ms": cur["start_ms"],
+            "end_ms": cur_end,
+            "events": cur_events,
+        })
+        i += 1
+
+    phrases = merged_phrases
+
     result = {
         "total_phrases": len(phrases),
         "phrases": phrases,
@@ -206,15 +230,28 @@ def _get_phrase_events(phrase_index: int) -> list:
     return []
 
 
-def push_seed(events: list = None, personality: dict = None, interpretation_map: dict = None, phrase_index: int = None) -> dict:
+def push_seed(events: list = None, personality: dict = None, interpretation_map: dict = None, phrase_index: int = None, tempo_scale: float = 1.0) -> dict:
     """推第一段到手指队列（seed模式）。events用绝对时间。
-    可传 events（旧模式），或传 phrase_index 从内存缓存自动取 events（新模式）。"""
+    可传 events（旧模式），或传 phrase_index 从内存缓存自动取 events（新模式）。
+    phrase_index 模式时自动计算 start_offset_ms（该句的 start_ms），后端据此做时间偏移，
+    支持从任意位置开始弹。
+    tempo_scale: 速度缩放因子（1.0=原速, 0.75=3/4速度, 0.5=半速, 2.0=倍速）。
+    后端 scheduler 入队时 time_ms/hold_ms 除以 tempo_scale 实现变速。"""
+    start_offset_ms = 0
     if events is None and phrase_index is not None:
         events = _get_phrase_events(phrase_index)
+        # 查出该句的 start_ms 作为时间偏移
+        if _last_parsed_phrases is not None:
+            for p in _last_parsed_phrases:
+                if p["index"] == phrase_index:
+                    start_offset_ms = p["start_ms"]
+                    break
     if not events:
         return {"error": "No events provided. Pass events directly or call piano_parse first."}
     payload = {
         "seed_phrase": events,
+        "start_offset_ms": start_offset_ms,
+        "tempo_scale": tempo_scale,
     }
     if personality:
         payload["personality_params"] = personality
@@ -223,14 +260,15 @@ def push_seed(events: list = None, personality: dict = None, interpretation_map:
     return _post("/start_stream", payload)
 
 
-def push_phrase(events: list = None, personality: dict = None, interpretation_map: dict = None, phrase_index: int = None) -> dict:
+def push_phrase(events: list = None, personality: dict = None, interpretation_map: dict = None, phrase_index: int = None, tempo_scale: float = 1.0) -> dict:
     """追加一段到手指队列。events用绝对时间。
-    可传 events（旧模式），或传 phrase_index 从内存缓存自动取 events（新模式）。"""
+    可传 events（旧模式），或传 phrase_index 从内存缓存自动取 events（新模式）。
+    tempo_scale: 速度缩放因子，与 seed 的 tempo_scale 保持一致。"""
     if events is None and phrase_index is not None:
         events = _get_phrase_events(phrase_index)
     if not events:
         return {"error": "No events provided. Pass events directly or call piano_parse first."}
-    payload = {"events": events}
+    payload = {"events": events, "tempo_scale": tempo_scale}
     if personality:
         payload["personality_params"] = personality
     if interpretation_map:

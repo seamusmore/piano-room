@@ -81,7 +81,7 @@ class Scheduler:
         self._stopping = False
         self._last_push_time = 0
         self._last_hold = 0
-        self._time_offset = 0  # 从中间弹时的时间偏移
+        self._play_offset_ms = 0  # 时钟偏移（从中间弹 / 断流恢复统一用此变量控制 phrase_start）
         self._tempo_scale = 1.0  # 速度缩放因子
 
         # 后台任务
@@ -100,8 +100,10 @@ class Scheduler:
         seed_events: 种子乐段（NoteEvent 列表，原始未渲染）
         后续可用 feed_phrase 追加。
         personality 随事件存入队列，_event_loop 弹出时才渲染（异步化）。
-        start_offset_ms: 时间偏移（从中间弹时用），seed 和 feed_phrase 的事件
-            time_ms 都减去此值，使第一句从 0 开始计时。
+        start_offset_ms: 时间偏移（从中间弹时用）。不改事件数据，
+            而是设置 _play_offset_ms，_event_loop 启动时用它设置 phrase_start：
+            phrase_start = now - start_offset_ms/1000
+            使时钟从 start_offset_ms 开始走，事件保持原始绝对时间不变。
         tempo_scale: 速度缩放因子（1.0=原速, 0.75=3/4速度）。
             入队时 time_ms/hold_ms 除以 tempo_scale 实现变速。
         """
@@ -119,19 +121,19 @@ class Scheduler:
         self._ws_manager = ws_manager
         self._session_id = session_id
         self._last_push_time = 0
-        self._time_offset = start_offset_ms  # 从中间弹时减去此偏移
+        self._play_offset_ms = start_offset_ms  # _event_loop 用此设置 phrase_start
         self._tempo_scale = tempo_scale if tempo_scale and tempo_scale > 0 else 1.0
 
         async with self._lock:
             self._queue.clear()
-            # 每个事件附带当前 personality，弹出时渲染
-            # 时间偏移：减去 start_offset_ms 使第一句从 0 开始
+            # 事件保持原始绝对时间，不做 offset 减法
+            # 时间对齐统一由 phrase_start 控制（从中间弹 + 断流恢复共用）
             # tempo_scale: 除以缩放因子实现变速
             ts = self._tempo_scale
             for ev in seed_events:
                 adjusted = NoteEvent(
                     type=ev.type, pitch=ev.pitch, velocity=ev.velocity,
-                    time_ms=int(max(ev.time_ms - start_offset_ms, 0) / ts),
+                    time_ms=int(ev.time_ms / ts),
                     hold_ms=int(ev.hold_ms / ts), sustain_ms=int(ev.sustain_ms / ts), meta=ev.meta,
                 )
                 self._queue.append((adjusted, self.personality))
@@ -154,16 +156,16 @@ class Scheduler:
         tempo_scale: 速度缩放因子，与 seed 时一致。入队时缩放 time_ms/hold_ms。
         返回队列总深度。
         personality 随事件存入队列，_event_loop 弹出时才渲染——push 立即返回，不等渲染。
+        事件保持原始绝对时间，不做 offset 减法。时间对齐统一由 phrase_start 控制。
         """
         p = personality if personality else self.personality
-        offset = self._time_offset
         ts = tempo_scale if tempo_scale and tempo_scale > 0 else 1.0
         async with self._lock:
             for ev in events:
-                # 时间偏移 + tempo_scale 缩放
+                # tempo_scale 缩放（不改 offset，事件保持原始绝对时间）
                 adjusted = NoteEvent(
                     type=ev.type, pitch=ev.pitch, velocity=ev.velocity,
-                    time_ms=int(max(ev.time_ms - offset, 0) / ts),
+                    time_ms=int(ev.time_ms / ts),
                     hold_ms=int(ev.hold_ms / ts), sustain_ms=int(ev.sustain_ms / ts), meta=ev.meta,
                 )
                 self._queue.append((adjusted, p))
@@ -179,7 +181,7 @@ class Scheduler:
     async def stop(self):
         """立即停止演奏：清队列 + 通知前端释放所有音符"""
         self._running = False
-        self._time_offset = 0  # 重置时间偏移
+        self._play_offset_ms = 0  # 重置时钟偏移
         self._tempo_scale = 1.0  # 重置速度缩放
         async with self._lock:
             self._queue.clear()
@@ -203,16 +205,22 @@ class Scheduler:
     async def _event_loop(self):
         """手指主循环：从队列头部取事件 → 渲染(personality加工) → 按时间推
         
-        断流恢复机制：
-        队列空了一段时间后新事件到达时，elapsed_ms 已远超新事件的 time_ms，
-        导致 wait_ms 变成负数，所有事件瞬间涌出 = 爆音。
-        修复：检测到队列为空后再有事件到达时，把 phrase_start 前移到
-        当前事件时间点之前，使 wait_ms 恢复正常正值，事件按正常节奏播放。
+        时钟对齐机制（统一用 phrase_start）：
+        1. 从中间弹：start_stream 传入 start_offset_ms，_event_loop 启动时设
+           phrase_start = now - start_offset_ms/1000
+           → 时钟从 start_offset_ms 开始走，事件保持原始绝对时间
+        2. 断流恢复：队列空过之后新事件到达，elapsed_ms 已超过 ev.time_ms，
+           wait_ms < 0，事件会瞬间涌出 = 爆音。
+           → 前移 phrase_start = now - ev.time_ms/1000 - 0.1
+           → 事件从当前时刻开始按正常节奏播放
+        两种场景本质相同：phrase_start = now - 想要的偏移量
         """
         # AC 预热：浏览器收到 start 事件后音频线程爬坡需要 1~2 秒，
         # 在这里 sleep 1.5s 再开始弹，不阻塞 HTTP 响应（LLM 可立即生成 push1）
         await asyncio.sleep(1.5)
-        phrase_start = time_mod.monotonic()
+        # 时钟对齐：从中间弹时 phrase_start 回退到 start_offset_ms 之前
+        # 使第一个事件（time_ms = start_offset_ms + 小量）刚好在现在播放
+        phrase_start = time_mod.monotonic() - self._play_offset_ms / 1000
         self._loop_start = time_mod.monotonic()
         _queue_was_empty = False  # 断流恢复标记
 
@@ -231,12 +239,10 @@ class Scheduler:
                     elapsed_ms = int((time_mod.monotonic() - phrase_start) * 1000)
                     wait_ms = ev.time_ms - elapsed_ms
 
-                    # 断流恢复：如果队列之前空过（断流），且当前事件时间已经过去，
-                    # 说明断流期间时钟走了但事件没来。此时把 phrase_start 前移到
-                    # 当前事件之前，使事件从现在开始按正常节奏播放，不爆音。
+                    # 断流恢复：队列之前空过（断流），且当前事件时间已经过去，
+                    # 说明断流期间时钟走了但事件没来。前移 phrase_start 使事件
+                    # 从当前时刻开始按正常节奏播放，不堆积涌出。
                     if _queue_was_empty and wait_ms < 0:
-                        # 把时钟前移：让当前事件刚好在现在或稍后播放
-                        # phrase_start = now - ev.time_ms + 小缓冲(100ms)
                         phrase_start = time_mod.monotonic() - ev.time_ms / 1000 - 0.1
                         elapsed_ms = int((time_mod.monotonic() - phrase_start) * 1000)
                         wait_ms = ev.time_ms - elapsed_ms

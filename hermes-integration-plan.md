@@ -272,3 +272,47 @@ push 工具原来在 HTTP 路径里调 `interpreter.render()`（personality 加�
   （LLM 只等入队，微秒级）
   后台 scheduler 播放线程：弹出事件 → _render_event() → 推给浏览器
 ```
+
+### 2026-08-15：tempo_scale + parse短句合并 + 时钟对齐统一
+
+#### tempo_scale 速度控制
+
+**背景**：致爱丽丝每句 1.6-3.2s，glm-5.2 push 延迟 3-4s，队列被掏空断流。0.75 倍速使每句 4.3s > 3.5s 延迟，不断流。
+
+**实现**：全链路透传 `tempo_scale` 参数。scheduler 入队时 `time_ms/hold_ms/sustain_ms` 除以 `tempo_scale`：
+- `controller.py`：`push_seed`/`push_phrase` 加 `tempo_scale` 参数，payload 透传
+- `__init__.py`：schema 加 `tempo_scale`，`pedal_blur` → `pedal_extend_ms` 修正
+- `api_handler.py`：`handle_start_stream`/`handle_phrase` 读 `tempo_scale`，传给 scheduler
+- `scheduler.py`：`start_stream`/`feed_phrase` 接收 `tempo_scale`，入队时缩放
+
+#### parse 短句合并
+
+**背景**：致爱丽丝原断句 59 句每句 3.2s，合并为 ≥8s 的段后约 20 句，push 延迟 < 段时长，不断流。
+
+**实现**：`controller.py` `parse_section()` 断句后遍历 phrases，时长 <8000ms 的句继续吸收下一句，直到 ≥8s 或没有下一句。
+
+#### 时钟对齐统一（合并 start_offset_ms 和断流恢复）
+
+**背景**：之前从中间弹用 `start_offset_ms`（改事件数据：`time_ms -= offset`），断流恢复用 `phrase_start` 前移（改时钟）。两者本质相同——都是对齐事件 time_ms 和调度器时钟。
+
+**合并后**：统一用 `phrase_start` 控制时钟，事件保持原始绝对时间不变。
+
+| 场景 | 机制 | 公式 |
+|---|---|---|
+| 从中间弹 | `start_stream` 传 `start_offset_ms` → `_event_loop` 启动时设 `phrase_start` | `phrase_start = now - start_offset_ms/1000` |
+| 断流恢复 | 队列空后新事件到达，`wait_ms < 0` → 前移 `phrase_start` | `phrase_start = now - ev.time_ms/1000 - 0.1` |
+
+**数学等价性**：
+```
+方式A（改数据）：time_ms_new = time_ms - offset, phrase_start = now
+  → wait_ms = (time_ms - offset) - (now - phrase_start) = time_ms - offset
+
+方式B（改时钟）：time_ms 不变, phrase_start = now - offset/1000
+  → wait_ms = time_ms - (now - phrase_start)*1000 = time_ms - offset
+```
+
+**优势**：事件数据不被修改，调试时 `time_ms` 就是 MIDI 原始值，日志更直观。`_time_offset` 变量替换为 `_play_offset_ms`。
+
+**改动文件**：
+- `scheduler.py`：`_time_offset` → `_play_offset_ms`；`start_stream`/`feed_phrase` 不再减 offset；`_event_loop` 用 `_play_offset_ms` 初始化 `phrase_start`
+- `controller.py`：`push_seed` 仍传 `start_offset_ms`（LLM 侧不变），后端用 `_play_offset_ms` 接收

@@ -78,6 +78,7 @@ class ApiHandler:
           "seed_phrase": [NoteEvent...],
           "personality_params": {...},
           "development_map": {...}    // 可选，即兴时传入
+          "tempo_scale": 1.0          // 可选，速度缩放（1.0=原速, 0.75=3/4速度）
         }
         响应: {"status": "streaming", "session_id": "..."}
         """
@@ -91,6 +92,13 @@ class ApiHandler:
         raw_seed = body["seed_phrase"]
         seed_events = self._dicts_to_events(raw_seed)
         personality = self._get_personality(body)
+
+        # 2.5 时间偏移：从中间开始弹时，seed 的 events 带绝对时间，
+        #     需要减去 start_offset_ms 才能从 0 开始计时
+        start_offset_ms = body.get("start_offset_ms", 0)
+
+        # 2.6 tempo_scale: 速度缩放因子，传给 scheduler 在入队时缩放 time_ms/hold_ms
+        tempo_scale = body.get("tempo_scale", 1.0)
 
         # 3. 拿到浏览器 WS session_id
         ws_sid = self.ws_manager.first_session_id
@@ -111,6 +119,8 @@ class ApiHandler:
             self.ws_manager,
             personality=personality,
             session_id=ws_sid,
+            start_offset_ms=start_offset_ms,
+            tempo_scale=tempo_scale,
         )
 
         self._state.state = "streaming"
@@ -124,7 +134,7 @@ class ApiHandler:
     async def handle_phrase(self, request: web.Request):
         """
         POST /phrase
-        请求: {"events": [NoteEvent...]}
+        请求: {"events": [NoteEvent...], "tempo_scale": 1.0}
         响应: {"status": "buffered", "queue_depth": 1|2}
         """
         body = await request.json()
@@ -132,8 +142,11 @@ class ApiHandler:
         events = self._dicts_to_events(raw_events)
         personality = self._get_personality(body)
 
+        # tempo_scale: 与 seed 时一致，scheduler 用它缩放入队时间
+        tempo_scale = body.get("tempo_scale", 1.0)
+
         # 原始 events + personality 直接入队，scheduler 弹出时才渲染（异步化）
-        depth = await self.scheduler.feed_phrase(events, personality=personality)
+        depth = await self.scheduler.feed_phrase(events, personality=personality, tempo_scale=tempo_scale)
 
         return web.json_response({
             "status": "buffered",

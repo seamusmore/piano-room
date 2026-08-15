@@ -81,6 +81,8 @@ class Scheduler:
         self._stopping = False
         self._last_push_time = 0
         self._last_hold = 0
+        self._time_offset = 0  # 从中间弹时的时间偏移
+        self._tempo_scale = 1.0  # 速度缩放因子
 
         # 后台任务
         self._task: Optional[asyncio.Task] = None
@@ -91,12 +93,17 @@ class Scheduler:
 
     async def start_stream(
         self, seed_events, ws_manager, personality=None, session_id=None,
+        start_offset_ms=0, tempo_scale=1.0,
     ) -> str:
         """
         大脑启动一次演奏。
         seed_events: 种子乐段（NoteEvent 列表，原始未渲染）
         后续可用 feed_phrase 追加。
         personality 随事件存入队列，_event_loop 弹出时才渲染（异步化）。
+        start_offset_ms: 时间偏移（从中间弹时用），seed 和 feed_phrase 的事件
+            time_ms 都减去此值，使第一句从 0 开始计时。
+        tempo_scale: 速度缩放因子（1.0=原速, 0.75=3/4速度）。
+            入队时 time_ms/hold_ms 除以 tempo_scale 实现变速。
         """
         # 防重入
         if self._task and not self._task.done():
@@ -112,12 +119,22 @@ class Scheduler:
         self._ws_manager = ws_manager
         self._session_id = session_id
         self._last_push_time = 0
+        self._time_offset = start_offset_ms  # 从中间弹时减去此偏移
+        self._tempo_scale = tempo_scale if tempo_scale and tempo_scale > 0 else 1.0
 
         async with self._lock:
             self._queue.clear()
             # 每个事件附带当前 personality，弹出时渲染
+            # 时间偏移：减去 start_offset_ms 使第一句从 0 开始
+            # tempo_scale: 除以缩放因子实现变速
+            ts = self._tempo_scale
             for ev in seed_events:
-                self._queue.append((ev, self.personality))
+                adjusted = NoteEvent(
+                    type=ev.type, pitch=ev.pitch, velocity=ev.velocity,
+                    time_ms=int(max(ev.time_ms - start_offset_ms, 0) / ts),
+                    hold_ms=int(ev.hold_ms / ts), sustain_ms=int(ev.sustain_ms / ts), meta=ev.meta,
+                )
+                self._queue.append((adjusted, self.personality))
 
         self._running = True
         self._stopping = False
@@ -129,18 +146,27 @@ class Scheduler:
         self._task = asyncio.create_task(self._event_loop())
         return self._session_id or ""
 
-    async def feed_phrase(self, events, personality=None) -> int:
+    async def feed_phrase(self, events, personality=None, tempo_scale=1.0) -> int:
         """
         大脑追加一个乐段到队列尾部。
         events: 原始 NoteEvent 列表（未经 interpreter 渲染）
         personality: 该 phrase 的情感参数（可选，不传则用 scheduler 默认）
+        tempo_scale: 速度缩放因子，与 seed 时一致。入队时缩放 time_ms/hold_ms。
         返回队列总深度。
         personality 随事件存入队列，_event_loop 弹出时才渲染——push 立即返回，不等渲染。
         """
         p = personality if personality else self.personality
+        offset = self._time_offset
+        ts = tempo_scale if tempo_scale and tempo_scale > 0 else 1.0
         async with self._lock:
             for ev in events:
-                self._queue.append((ev, p))
+                # 时间偏移 + tempo_scale 缩放
+                adjusted = NoteEvent(
+                    type=ev.type, pitch=ev.pitch, velocity=ev.velocity,
+                    time_ms=int(max(ev.time_ms - offset, 0) / ts),
+                    hold_ms=int(ev.hold_ms / ts), sustain_ms=int(ev.sustain_ms / ts), meta=ev.meta,
+                )
+                self._queue.append((adjusted, p))
             depth = len(self._queue)
         return depth
 
@@ -153,6 +179,8 @@ class Scheduler:
     async def stop(self):
         """立即停止演奏：清队列 + 通知前端释放所有音符"""
         self._running = False
+        self._time_offset = 0  # 重置时间偏移
+        self._tempo_scale = 1.0  # 重置速度缩放
         async with self._lock:
             self._queue.clear()
         # 通知前端立即停止（releaseAll 清空 AudioContext 已调度的音符）
@@ -173,12 +201,20 @@ class Scheduler:
     # ========================
 
     async def _event_loop(self):
-        """手指主循环：从队列头部取事件 → 渲染(personality加工) → 按时间推"""
+        """手指主循环：从队列头部取事件 → 渲染(personality加工) → 按时间推
+        
+        断流恢复机制：
+        队列空了一段时间后新事件到达时，elapsed_ms 已远超新事件的 time_ms，
+        导致 wait_ms 变成负数，所有事件瞬间涌出 = 爆音。
+        修复：检测到队列为空后再有事件到达时，把 phrase_start 前移到
+        当前事件时间点之前，使 wait_ms 恢复正常正值，事件按正常节奏播放。
+        """
         # AC 预热：浏览器收到 start 事件后音频线程爬坡需要 1~2 秒，
         # 在这里 sleep 1.5s 再开始弹，不阻塞 HTTP 响应（LLM 可立即生成 push1）
         await asyncio.sleep(1.5)
         phrase_start = time_mod.monotonic()
         self._loop_start = time_mod.monotonic()
+        _queue_was_empty = False  # 断流恢复标记
 
         while self._running:
             # 暂停检查
@@ -194,6 +230,19 @@ class Scheduler:
                     ev, _personality = self._queue[0]
                     elapsed_ms = int((time_mod.monotonic() - phrase_start) * 1000)
                     wait_ms = ev.time_ms - elapsed_ms
+
+                    # 断流恢复：如果队列之前空过（断流），且当前事件时间已经过去，
+                    # 说明断流期间时钟走了但事件没来。此时把 phrase_start 前移到
+                    # 当前事件之前，使事件从现在开始按正常节奏播放，不爆音。
+                    if _queue_was_empty and wait_ms < 0:
+                        # 把时钟前移：让当前事件刚好在现在或稍后播放
+                        # phrase_start = now - ev.time_ms + 小缓冲(100ms)
+                        phrase_start = time_mod.monotonic() - ev.time_ms / 1000 - 0.1
+                        elapsed_ms = int((time_mod.monotonic() - phrase_start) * 1000)
+                        wait_ms = ev.time_ms - elapsed_ms
+                        print(f"[SCHED] 断流恢复: 前移时钟到 ev.time_ms={ev.time_ms}, new wait_ms={wait_ms}", flush=True)
+                        _queue_was_empty = False
+
                     if wait_ms <= 1:
                         # 批量弹出同一 time_ms 的所有事件
                         target_time = ev.time_ms
@@ -215,7 +264,8 @@ class Scheduler:
                 await asyncio.sleep(wait_ms / 1000)
                 continue
 
-            # 队列空
+            # 队列空 — 标记断流，等新事件
+            _queue_was_empty = True
             if self._stopping:
                 await self._push_event(NoteEvent(type="end"))
                 self._running = False

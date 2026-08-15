@@ -235,7 +235,9 @@ const NOTE_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 function log(msg) {
   const el = document.getElementById('log');
   const t = new Date().toLocaleTimeString();
-  el.innerHTML += `<div>${t} ${msg}</div>`;
+  const div = document.createElement('div');
+  div.textContent = `${t} ${msg}`;
+  el.appendChild(div);
   el.scrollTop = el.scrollHeight;
 }
 
@@ -282,10 +284,14 @@ function buildPiano() {
 function highlightKey(midi, on) {
   const el = document.querySelector(`#piano .key[data-midi="${midi}"]`);
   if (el) el.classList.toggle('active', on);
+  const _ts = (performance.now() - _perfStart).toFixed(1);
+  const _lit = document.querySelectorAll('#piano .key.active').length;
+  log(`💡 highlight pitch=${midi} ${on ? 'ON' : 'OFF'} at ${_ts}ms active=${_lit}`);
 }
 
 // ---------- Tone.js ----------
 let reverb = null;
+const highlightTimers = new Map();  // pitch → setTimeout ID（高亮灭灯定时器）
 
 async function initSynth() {
   // Salamander Grand Piano 采样 — 真钢琴录制
@@ -415,11 +421,16 @@ function noteOn(pitch, velocity, holdMs, sustainMs) {
   log(`  🎹 noteOn pitch=${pitch} hold=${holdMs} sustain=${sustainMs} now=${now.toFixed(3)} ctx=${Tone.context.state}`);
 
   // ---- 高亮：holdMs 后灭灯（手指抬起 = 键回弹）----
+  // re-trigger 时先取消旧的灭灯定时器，防止 stray OFF
   highlightKey(pitch, true);
+  if (highlightTimers.has(pitch)) {
+    clearTimeout(highlightTimers.get(pitch));
+  }
   if (holdMs && holdMs > 0) {
-    setTimeout(() => {
+    highlightTimers.set(pitch, setTimeout(() => {
       highlightKey(pitch, false);
-    }, holdMs);
+      highlightTimers.delete(pitch);
+    }, holdMs));
   }
 
   // ---- 音频：sustainMs 后 triggerRelease（声音停止 = 手指+踏板延长结束）----
@@ -480,6 +491,9 @@ function releaseAll() {
   sustainedNotes.clear();
   for (const p of Object.keys(activeNotes)) highlightKey(Number(p), false);
   activeNotes = {};
+  // 清除所有待执行的灭灯定时器
+  for (const id of highlightTimers.values()) clearTimeout(id);
+  highlightTimers.clear();
   // 强制清除所有残留高亮
   document.querySelectorAll('#piano .key.active').forEach(el => el.classList.remove('active'));
 }

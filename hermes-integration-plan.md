@@ -316,3 +316,23 @@ push 工具原来在 HTTP 路径里调 `interpreter.render()`（personality 加�
 **改动文件**：
 - `scheduler.py`：`_time_offset` → `_play_offset_ms`；`start_stream`/`feed_phrase` 不再减 offset；`_event_loop` 用 `_play_offset_ms` 初始化 `phrase_start`
 - `controller.py`：`push_seed` 仍传 `start_offset_ms`（LLM 侧不变），后端用 `_play_offset_ms` 接收
+
+### 2026-08-15：曲目库更新（命运/龙猫/哆啦A梦/圣斗士）
+
+本次无代码改动，仅曲目库（`presets/`，git 忽略）增删 + 即兴演奏。
+
+**删除**：
+- `beethoven_symphony5_fate_liszt.mid` — 李斯特改编版命运，低音（pitch<55）仅 1.7%、高音占 64%，用户反馈"缺左手和弦，都是高音，没有磅礴气势"
+- `totoro_theme.mid` — BitMidi 下载损坏，mido 解析报 `data byte must be in range 0..127`
+- `totoro_path_of_wind.mid` — 内容不对，parse 后大部分 phrase 只有 pitch 39+85 两音交替，像鼓点非钢琴
+
+**新增**（均为 Acoustic Grand Piano 独奏，BitMidi 源）：
+- `totoro_sanpo.mid` — 龙猫散步 Sanpo，19 句，max 同时 6 音
+- `doraemon_theme.mid` — 哆啦A梦主题曲，13 句，max 同时 3 音，低音 31.7%
+- `saint_seiya.mid` — 圣斗士 SeiyaLov，8 句，max 同时 7 音，低音 34.3%
+
+**即兴**：D 宫五声音阶古风曲（D E F# A B），6 段 90 秒，seed/push/close 即兴流程，全程左手低音铺底。
+
+**教训**：
+- BitMidi 下载后必须 mido 验证可解析 + 检查 parse 返回的 phrase 0 events 是否有旋律性多 pitch 分布（对照 SKILL 原则 #41）
+- "钢琴改编"类 MIDI 入库前查 pitch 分布，低音 <5% 说明左手声部缺失（对照 SKILL 原则 #39）

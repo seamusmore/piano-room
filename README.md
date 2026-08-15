@@ -68,7 +68,7 @@ journalctl --user -u piano-room -n 50 --no-pager
 
 ## 可用乐谱
 
-统一存放在 `presets/` 目录下，共 21 首钢琴独奏 MIDI。常用曲目包括：卡农、致爱丽丝（完整版）、月光奏鸣曲、月光（德彪西）、托卡塔与赋格、The Entertainer、阿拉伯风格曲（德彪西）、小狗圆舞曲、裸体舞曲、爱的喜悦、巴赫谐谑曲、维瓦尔第冬、爱情故事、回忆（Cats Memory）、水边的阿狄丽娜（×2版）、哈农练习曲×2、Attwood小奏鸣曲、小奏鸣曲30706 等。
+统一存放在 `presets/` 目录下，共 36 首钢琴独奏 MIDI。常用曲目包括：卡农、致爱丽丝（完整版）、月光奏鸣曲、月光（德彪西）、托卡塔与赋格、The Entertainer、阿拉伯风格曲（德彪西）、小狗圆舞曲、裸体舞曲、爱的喜悦、巴赫谐谑曲、维瓦尔第冬、爱情故事、回忆（Cats Memory）、水边的阿狄丽娜（×2版）、哈农练习曲×2、Attwood小奏鸣曲、小奏鸣曲30706、天空之城、海の見える街、穿越时空的思念、千与千寻、哈尔的移动城堡 Merry-Go-Round、幽灵公主、龙猫散步 Sanpo、菊次郎的夏天 Summer、罗密欧与朱丽叶、海顿小夜曲、哆啦A梦主题曲、圣斗士星矢、欢乐颂 等。
 
 新乐谱下载后放到 `presets/` 目录即可使用。**只放钢琴独奏 MIDI**，多轨合奏/合唱谱入库前检查 track_name，非 "Piano" 的删掉。
 
@@ -101,7 +101,7 @@ OMR 管线（已验证）：
 ├── midi_parser.py         # MIDI 文件解析
 ├── chord_theory.py        # 和声理论
 ├── composer.py            # 即兴作曲
-├── presets/               # MIDI 乐谱文件（21首钢琴独奏）
+├── presets/               # MIDI 乐谱文件（36首钢琴独奏）
 ├── templates/
 │   └── index.html         # 浏览器播放页面 (Tone.js)
 ├── static/

@@ -11,13 +11,13 @@ description: "露娜钢琴房 — 逐乐句流式演奏指南。规定了如何�
 
 ## 乐谱目录
 
-所有 MIDI 乐谱统一存放在 `/mnt/piano-room/presets/` 目录下，便于维护。
+乐谱放在 Hermes 本机的 `music_root/presets/`，默认目录为 `/mnt/piano-room/presets/`。以当前插件设置和本地实际文件为准。
 
 调用 `piano_parse` 时 `midi_path` 用相对路径，如 `presets/hanon_01.mid`。
 
-如果主人要弹的曲子不在现有乐谱里，从网上下载 MIDI 文件放到 `presets/` 目录下，然后正常使用。
+曲库缺谱时，沿用找谱流程，将取得的可用 MIDI 文件保存到 Hermes 本机的 `presets/`，再调用 `piano_parse`。
 
-可用曲目：
+以下是已有部署的曲库示例，安装插件时曲库由用户单独提供。
 
 | 文件名 | 曲目 |
 |--------|------|
@@ -39,24 +39,14 @@ description: "露娜钢琴房 — 逐乐句流式演奏指南。规定了如何�
 ```json
 {
   "type": "note_on",
-  "pitch": 60,          // MIDI 音高 (21~108, A0~C8)
-  "velocity": 80,       // 力度 (1~127)
-  "time_ms": 0,         // 绝对时间戳（从曲子开头算，毫秒）
-  "duration_ms": 500    // 持续时长（毫秒）
-}
-```
-
-### note_off（松键，可选）
-
-```json
-{
-  "type": "note_off",
   "pitch": 60,
-  "time_ms": 500
+  "velocity": 80,
+  "time_ms": 0,
+  "hold_ms": 500
 }
 ```
 
-`piano_parse` 返回的 events 同时包含 `note_on` 和 `note_off`。但推送时 `note_on` 已带 `duration_ms`，scheduler 会据此自动调度松键，`note_off` 事件可省略。即兴演奏只需生成 `note_on` 事件。
+插件将 MIDI 的按下和松开合并成一个 `note_on` 事件，`hold_ms` 表示按键时长。调度器会根据踏板参数计算实际发声时长。乐谱演奏时使用缓存索引，插件负责组装事件。
 
 ### 和弦
 
@@ -78,7 +68,7 @@ description: "露娜钢琴房 — 逐乐句流式演奏指南。规定了如何�
 
 **逐乐句推送，不要一次性推全部音符。**
 
-弹琴是一次真实的流式演奏，不是点歌机回放。你（露娜）需要：
+露娜负责读谱和逐句诠释，钢琴房负责执行。
 1. 理解整首曲子，在脑中划分乐句
 2. 每完成一个乐句的诠释，就调用一次推送工具
 3. 推完第一句后立刻开始想下一句，流水线并行
@@ -98,7 +88,7 @@ piano_stream_close → 收尾
 
 ### 第1步：解析全曲
 
-用 `piano_parse` 解析 MIDI 文件，一次解析全曲。parse 自动断句，把 events 存入内存缓存，返回全曲结构供 LLM 理解。
+用 `piano_parse` 在 Hermes 本机解析 MIDI 全曲。插件自动断句，将 events 缓存在当前进程，返回全曲结构供露娜理解。切换曲目或重启插件后，先重新读谱再使用乐句索引。
 
 ```
 piano_parse(midi_path="presets/hanon_01.mid")
@@ -115,14 +105,14 @@ piano_stream_seed(phrase_index=0, personality={...})
 personality 是诠释参数，根据你对这个乐句的情感理解填写：
 - `phrase_end_ritard`：句尾渐慢（0-0.3）
 - `left_hand_lag_ms`：左手微滞后（0-50ms）
-- `velvet_touch_bias`：柔触键偏向（0-10）
+- `velvet_touch_bias`：力度偏移，负值偏柔，正值加重
 - `subito_intimacy`：突然亲密感（0-1）
 - `hesitation_on_sixth_ms`：第六度犹豫（0-100ms）
-- `pedal_blur`：踏板模糊度（0-1）
+- `pedal_extend_ms`：踏板延音时长（毫秒）
 
 ### 第3步：逐句继续推送
 
-推完第1句后，立刻推送下一句。**乐谱演奏只传 phrase_index + personality，不传 events。**
+推完第一句后，立即构思并推送下一句。**乐谱演奏按 `phrase_index` 选择乐句，通过 `personality` 表达诠释。** 需要变速时，首句和后续句使用相同的 `tempo_scale`，默认值为 1.0。
 
 ```
 第1轮: piano_parse(midi_path) → 拿到全曲结构，events 缓存到内存
@@ -133,7 +123,7 @@ personality 是诠释参数，根据你对这个乐句的情感理解填写：
 最后一轮: piano_stream_push(phrase_index=N, personality={...}) + piano_stream_close()
 ```
 
-**关键：不要等 push 返回了才推下一句——立刻推下一句，钢琴服务队列会缓冲。**
+**按乐句顺序推送。** 服务端会缓冲已收到的乐句，前一句播放期间即可继续诠释和推送。
 
 ### 第4步：收尾
 
@@ -145,13 +135,9 @@ piano_stream_close()
 
 ## 乐句切分规则
 
-你在脑中划分乐句时，按三层策略：
+插件按小节和长音位置初步断句，默认每四小节一段。短段会向后合并到至少 8 秒，尾段可以更短。以返回的 `phrases` 中每一项的 `index`、`start_ms` 和 `end_ms` 为准。
 
-1. **乐句结构（主）**：根据乐谱的起承转合、终止式位置划分。一个乐句通常 4-8 小节。
-2. **休止间隙（辅）**：较长的休止是天然断句点。
-3. **8小节上限（兜底）**：如果一段超过 8 小节还没自然断句，强制截断。
-
-每次 `piano_parse` 的 `start_ms` 和 `end_ms` 对应一个乐句的时间范围。
+露娜结合全曲的起承转合、休止和终止式理解乐句，逐段诠释。按缓存中的实际索引推送，首句从 0 开始，末句索引为 `total_phrases - 1`。
 
 ## 重要约束
 

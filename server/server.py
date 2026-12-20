@@ -4,9 +4,9 @@ piano-room 独立服务入口
 
 职责: 启动 aiohttp 应用，单端口同时服务 HTTP API + WebSocket。
 
-  HTTP API   :8765  /api/start_stream  /api/phrase  /api/status ...
-  WebSocket  :8765  /ws                   （钢琴连接）
-  浏览器页面  :8765  /                     （index.html）
+  HTTP API   :8768  /api/start_stream  /api/phrase  /api/status ...
+  WebSocket  :8768  /ws                   （钢琴连接）
+  浏览器页面  :8768  /                     （index.html）
 
 用法: python server.py
 

@@ -5,7 +5,7 @@ controller.py — HTTP 客户端（插件侧）
 职责: 调用独立钢琴房服务的 HTTP API，转发大脑的演奏指令。
 
 接口:
-  parse_section()        → 解析MIDI一段，返回原始音符
+  parse_section()        → 在 Hermes 本地解析 MIDI 全曲、分句和缓存
   push_seed()            → POST /api/start_stream
   push_phrase()          → POST /api/phrase
   close_stream()         → POST /api/close_stream
@@ -15,16 +15,33 @@ controller.py — HTTP 客户端（插件侧）
 """
 
 import json
+import os
 import urllib.request
 import urllib.error
-import os
+from urllib.parse import urlsplit
 
-API_BASE = "http://127.0.0.1:8768/api"
-PIANO_DIR = "/mnt/piano-room"
+DEFAULT_SERVER_URL = "http://127.0.0.1:8768"
+DEFAULT_MUSIC_ROOT = "/mnt/piano-room"
+API_BASE = DEFAULT_SERVER_URL + "/api"
+PIANO_DIR = DEFAULT_MUSIC_ROOT
 
 # 内存缓存：parse 解析后存这里，seed/push 按 phrase_index 从这里取 events
 # 这样 LLM 的 push 调用只需传 phrase_index + personality，不用重写 events JSON
 _last_parsed_phrases = None  # [{index, start_ms, end_ms, events: [...]}]
+
+
+def configure(server_url=None, music_root=None):
+    """使用 Hermes 当前插件配置。旧部署沿用原来的服务和乐谱位置。"""
+    global API_BASE, PIANO_DIR
+    url = (server_url or "").strip().rstrip("/") or DEFAULT_SERVER_URL
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.query or parsed.fragment:
+        raise ValueError("server_url 应为 HTTP 或 HTTPS 服务地址，例如 http://127.0.0.1:8768")
+    root = os.path.expanduser((music_root or "").strip() or DEFAULT_MUSIC_ROOT)
+    if root != DEFAULT_MUSIC_ROOT and not os.path.isabs(root):
+        raise ValueError("music_root 应为 Hermes 本机包含 presets 的绝对路径")
+    API_BASE = url if url.endswith("/api") else url + "/api"
+    PIANO_DIR = root
 
 
 def _post(path: str, data: dict = None) -> dict:
@@ -59,8 +76,6 @@ def parse_section(midi_path: str) -> dict:
     输出: {total_phrases, phrases: [{index, start_ms, end_ms, events: [...]}]}
     events 只含 note_on（带 hold_ms），不含 note_off。
     """
-    import sys
-    sys.path.insert(0, PIANO_DIR)
     import mido
 
     mid = mido.MidiFile(os.path.join(PIANO_DIR, midi_path))

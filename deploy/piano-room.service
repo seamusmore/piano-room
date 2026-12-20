@@ -1,13 +1,12 @@
 [Unit]
 Description=露娜钢琴房 — 实时钢琴演奏服务
-Documentation=https://github.com/xiehong/piano-room
+Documentation=https://github.com/seamusmore/piano-room
 After=network.target
 
 [Service]
 Type=simple
-ExecStart=/mnt/piano-room/venv/bin/python /mnt/piano-room/server.py
-WorkingDirectory=/mnt/piano-room
-Environment="PATH=/mnt/piano-room/venv/bin:/usr/bin:/bin"
+WorkingDirectory=@SERVER_DIR@
+ExecStart="@SERVER_DIR@/.venv/bin/python" server.py
 Restart=on-failure
 RestartSec=5
 KillMode=mixed

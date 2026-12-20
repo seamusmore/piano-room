@@ -10,7 +10,8 @@ oemer_venv/
 .codegraph/
 
 # Audio samples (too large for git)
-static/samples/
+static/samples/*
+!static/samples/.gitkeep
 
 # MIDI presets (binary, optional)
 presets/

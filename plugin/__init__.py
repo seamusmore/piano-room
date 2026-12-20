@@ -6,14 +6,14 @@ piano-room 插件 — Hermes Agent 侧工具注册
   - piano_pause        暂停/继续
   - piano_stop         停止
   - piano_status       查询状态
-  - piano_parse        解析MIDI一段乐谱，返回原始音符
+  - piano_parse        在 Hermes 本地读谱、分句和缓存
   - piano_stream_seed  推第一段到手指队列（seed）
   - piano_stream_push  追加一段到手指队列（phrase）
   - piano_stream_close 收尾关闭流
 """
 
 from .scripts.controller import (
-    pause, stop, status,
+    configure, pause, stop, status,
     parse_section, push_seed, push_phrase, close_stream,
 )
 
@@ -171,6 +171,8 @@ from pathlib import Path as _Path
 _SKILL_MD_PATH = _Path(__file__).parent / "SKILL.md"
 
 def register(ctx):
+    if hasattr(ctx, "get_config"):
+        configure(ctx.get_config("server_url"), ctx.get_config("music_root"))
     ctx.register_tool(name="piano_stop", toolset="piano-room",
         schema=PIANO_STOP_SCHEMA, handler=_handle_stop, emoji="🛑")
     ctx.register_tool(name="piano_pause", toolset="piano-room",

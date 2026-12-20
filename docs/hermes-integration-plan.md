@@ -1,11 +1,19 @@
 # Hermes 集成方案 — LLM 逐乐句推送
 
 > 适用于 Hermes 内部集成钢琴房（Linux 服务器远程部署，WebSocket 推 MIDI 事件给浏览器 Tone.js 合成）。
-> 项目介绍见 [README.md](README.md)。
+> 项目介绍见 [README.md](../README.md)。本文保留方案演进记录，当前插件在 Hermes 本地读谱并缓存乐句，接口见 [API 文档](api.md)。
 > 完整技术方案（含独立 LLM 场景）见 [piano-stream-architecture.html](piano-stream-architecture.html)。
 > Windows 桌面版钢琴房作为另一个单独应用，不在本方案范围内。
 
-## 核心思路
+## 当前实现 · 插件 1.1.0
+
+1. Hermes 插件调用 `piano_parse`，从本机曲库读谱、分句并在进程内缓存音符。
+2. 露娜理解全曲后逐句诠释。首句使用 `piano_stream_seed`，后续乐句使用 `piano_stream_push`。插件根据 `phrase_index` 取出该句事件，连同诠释参数发往服务端。
+3. 服务端排队、按时调度并通过 WebSocket 向浏览器发送事件。露娜推完最后一句后调用 `piano_stream_close`。
+
+下文保留早期设计和实验记录，其中包括曾讨论的服务端缓存与流式回调方案。当前部署以[架构说明](architecture.md)和[插件文档](../plugin/README.md)为准。
+
+## 早期方案的核心思路
 
 露娜在一轮对话里，自己切分乐句、加情感诠释、生成 MIDI，**每完成一个乐句就调用一次 `piano_stream_push` 工具推送**。钢琴服务维护队列缓冲，按乐谱速度合成播放。
 

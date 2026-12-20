@@ -1,0 +1,1056 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🎹 露娜钢琴房 — 真流式架构方案 v2.4</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0d1117; color: #c9d1d9;
+    font-family: 'Segoe UI', -apple-system, system-ui, sans-serif;
+    line-height: 1.7; padding: 2rem 3rem; max-width: 960px; margin: 0 auto;
+  }
+  h1 { color: #58a6ff; font-size: 1.8rem; margin: 2rem 0 0.5rem; border-bottom: 1px solid #30363d; padding-bottom: 0.5rem; }
+  h2 { color: #79c0ff; font-size: 1.4rem; margin: 2rem 0 0.8rem; }
+  h3 { color: #d2a8ff; font-size: 1.15rem; margin: 1.5rem 0 0.5rem; }
+  h4 { color: #f0883e; font-size: 1rem; margin: 1rem 0 0.3rem; }
+  p { margin: 0.5rem 0; }
+  code { background: #161b22; padding: 0.15rem 0.4rem; border-radius: 4px; color: #f0883e; font-size: 0.9em; }
+  pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1rem; overflow-x: auto; margin: 0.8rem 0; }
+  pre code { background: none; color: #c9d1d9; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+  th, td { border: 1px solid #30363d; padding: 0.5rem 0.8rem; text-align: left; }
+  th { background: #161b22; color: #79c0ff; }
+  tr:nth-child(even) { background: #11161d; }
+  .box { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1rem 1.5rem; margin: 1rem 0; }
+  .box-yellow { border-left: 3px solid #f0883e; }
+  .box-green { border-left: 3px solid #3fb950; }
+  .box-red { border-left: 3px solid #f85149; }
+  .box-blue { border-left: 3px solid #58a6ff; }
+  .tag { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 12px; font-size: 0.8rem; font-weight: 600; }
+  .tag-green { background: #1a3a2a; color: #3fb950; }
+  .tag-red { background: #3a1a1a; color: #f85149; }
+  .tag-yellow { background: #3a2a1a; color: #f0883e; }
+  .tag-blue { background: #1a2a3a; color: #58a6ff; }
+  .ascii { font-family: 'Cascadia Code', 'Fira Code', monospace; white-space: pre; line-height: 1.4; }
+  .badge { font-size: 0.75rem; color: #8b949e; }
+  .divider { border-top: 1px solid #30363d; margin: 2rem 0; }
+  .toc { columns: 2; font-size: 0.9rem; }
+  .toc a { color: #58a6ff; text-decoration: none; }
+  .toc a:hover { text-decoration: underline; }
+  .pros { color: #3fb950; }
+  .cons { color: #f85149; }
+  ul { margin: 0.5rem 0 0.5rem 2rem; }
+  li { margin: 0.2rem 0; }
+</style>
+</head>
+<body>
+
+<h1>🎹 露娜钢琴房 — 真流式架构方案 v2.4</h1>
+<p class="badge">露娜 · 2026-08-09 · v2.4 更新：LLM 必须流式输出（stream_callback + LineChunker）· 基于 Hermes 0.20.0 实时语音流式架构分析</p>
+
+<div class="box box-blue">
+<p><strong>核心命题：</strong>钢琴演奏应该像 Hermes 实时语音一样——大脑一次连续输出，合成器边收边响。
+不是"先想第一段→弹第一段→想第二段→弹第二段"的分段推送，而是"一条流，从头到尾不断"。</p>
+</div>
+
+<div class="toc">
+<p><strong>目录</strong></p>
+<p>1. <a href="#problem">问题诊断：当前方案为什么是伪流式</a></p>
+<p>2. <a href="#tts">Hermes 0.20.0 TTS 流式架构剖析</a></p>
+<p>3. <a href="#arch-a">通道A：服务端流式（A-1 MIDI事件流 + A-2 PCM音频流）</a></p>
+<p>4. <a href="#arch-b">通道B：Windows 桌面版</a></p>
+<p>5. <a href="#compare">三方案对比</a></p>
+<p>6. <a href="#roadmap">实施路线</a></p>
+</div>
+
+<!-- ==================== 问题诊断 ==================== -->
+<h2 id="problem">1. 问题诊断：当前方案为什么是伪流式</h2>
+
+<h3>1.1 当前架构回顾</h3>
+<div class="box box-red">
+<p><strong>当前数据流（伪流式）：</strong></p>
+<pre class="ascii">
+大脑(LLM):  [思考段1 2-3s] → 推段1 → [思考段2 2-3s] → 推段2 → [思考段3 2-3s] → 推段3
+手指:                    [弹段1 ══8s══]                [弹段2 ══8s══]                [弹段3]
+                                                    ↑ 大脑在思考时手指在弹旧段
+                                                    ↑ 每段之间大脑要重新决策
+</pre>
+<p><strong>本质：</strong>多次独立的 LLM 调用，每次产出一段 MIDI，手指逐段弹。中间有"大脑思考→手指等待→大脑推新段"的循环。</p>
+</div>
+
+<h3>1.2 代码层面的证据</h3>
+
+<p>当前 <code>scheduler.py</code> 有三组 API：</p>
+<table>
+<tr><th>API</th><th>用途</th><th>流式？</th></tr>
+<tr><td><code>start_stream(seed)</code></td><td>推送第一段，启动手指事件循环</td><td><span class="tag tag-yellow">段首</span></td></tr>
+<tr><td><code>feed_phrase(events)</code></td><td>追加下一段到队列尾部</td><td><span class="tag tag-yellow">分段追加</span></td></tr>
+<tr><td><code>close_stream()</code></td><td>收尾标记</td><td><span class="tag tag-yellow">段尾</span></td></tr>
+<tr><td><code>play_events(all)</code></td><td>一次性推全部事件</td><td><span class="tag tag-red">点歌机</span></td></tr>
+</table>
+
+<p><code>play_events</code> 是纯点歌机——一次性把 295 个音符全推到 deque，scheduler 按 <code>time_ms</code> 逐个弹出。
+这不是演奏，这是回放。</p>
+
+<p><code>start_stream → feed_phrase → feed_phrase → close_stream</code> 是"分段流式"——大脑每次推一段，手指弹一段。
+虽然技术上队列是连续的（deque 无限增长），但<strong>大脑的产出过程被切断了</strong>。每段都是一次独立的决策，不是一次连续的输出。</p>
+
+<h3>1.3 用户的类比</h3>
+
+<div class="box box-green">
+<p><strong>Hermes 实时语音 TTS 的做法：</strong></p>
+<pre class="ascii">
+LLM:    [一次 API 调用，持续输出 token 流 ──────────────────────────────────────→]
+TTS:    [收词1→合成] [收词2→合成] [收词3→合成] [收句子→合成音频流] ──────────────→]
+播放:              [▶ 音频1 ] [▶ 音频2 ] [▶ 音频3 ] [▶ 音频流 ──────────────────→]
+
+         ↑ LLM 只调用一次，token 流是连续的
+         ↑ TTS 边收边合成，不等整段
+         ↑ 播放器边收边播，按自然语速
+         ↑ 从头到尾是一条流，没有"第一段/第二段"的概念
+</pre>
+<p><strong>用户要的钢琴流式：</strong></p>
+<pre class="ascii">
+LLM:    [一次 API 调用，持续输出 MIDI 事件流 ─────────────────────────────────────→]
+合成:   [收乐句1→合成] [收乐句2→合成] [收乐句3→合成] ──────────────────────────────→]
+播放:              [▶ 音频1 ] [▶ 音频2 ] [▶ 音频3 ] [▶ 音频流 ──────────────────→]
+
+         ↑ LLM 只调用一次，MIDI 事件流是连续的
+         ↑ 合成器边收边合成，不等整曲
+         ↑ 播放器边收边播，按乐谱速度
+         ↑ 从头到尾是一条流，没有"第一段/第二段"的概念
+</pre>
+</div>
+
+<div class="divider"></div>
+
+<!-- ==================== Hermes TTS 架构 ==================== -->
+<h2 id="tts">2. Hermes 0.20.0 TTS 流式架构剖析</h2>
+
+<h3>2.1 核心组件</h3>
+
+<p>通过源码分析（<code>tools/tts_streaming.py</code>、<code>tools/tts_tool.py</code>、<code>hermes_cli/web_server.py</code>、<code>apps/desktop/src/lib/voice-playback.ts</code>），Hermes 0.20.0 的实时语音流式由以下组件构成：</p>
+
+<table>
+<tr><th>组件</th><th>文件</th><th>职责</th></tr>
+<tr><td><strong>SentenceChunker</strong></td><td><code>tts_streaming.py</code></td><td>增量句子切割器：LLM 逐 token 输出，Chunker 累积成完整句子</td></tr>
+<tr><td><strong>StreamingTTSProvider</strong></td><td><code>tts_streaming.py</code></td><td>ABC + 注册表：每个 TTS 提供商实现 <code>stream(text) → Iterator[bytes]</code></td></tr>
+<tr><td><strong>stream_tts_to_speaker</strong></td><td><code>tts_tool.py</code></td><td>消费者线程：从 Queue 读 delta → Chunker 切句 → Provider 合成 → sounddevice 播放</td></tr>
+<tr><td><strong>speak_stream_ws</strong></td><td><code>web_server.py</code></td><td>WebSocket 端点：客户端推文本 delta → 服务端切句合成 → 推 PCM 帧回客户端</td></tr>
+<tr><td><strong>openSpeechStream</strong></td><td><code>voice-playback.ts</code></td><td>前端：开一条 WS + 一个 AudioContext，收到 PCM 帧就 <code>createBufferSource</code> 调度播放</td></tr>
+</table>
+
+<h3>2.2 数据流详解</h3>
+
+<h4>CLI/TUI 路径（<code>stream_tts_to_speaker</code>）</h4>
+<pre class="ascii">
+LLM stream_callback(delta)
+    │
+    ▼
+text_queue.put(delta)          ← 生产者：每个 token delta 入队
+    │
+    ▼
+SentenceChunker.feed(delta)    ← 消费者线程：累积 token，切出完整句子
+    │
+    ▼ (yield sentence)
+_speak_sentence(sentence)
+    │
+    ├── 有 StreamingProvider → streamer.stream(sentence) → Iterator[PCM chunks]
+    │       └── output_stream.write(chunk)    ← sounddevice 直接播放
+    │
+    └── 无 StreamingProvider → text_to_speech_tool(sentence) → tempfile → play
+            └── 逐句合成播放（edge 等非流式提供商）
+</pre>
+
+<p><strong>关键设计点：</strong></p>
+<ul>
+<li><code>SentenceChunker</code> 是增量切割器——不是等全文出完再切句，而是每收到一个 delta 就尝试切句。句子一出来立刻送合成。</li>
+<li><code>text_queue</code> 是 <code>queue.Queue</code>——生产者（LLM stream_callback）和消费者（stream_tts_to_speaker 线程）解耦。</li>
+<li><code>None</code> 哨兵标记文本结束——消费者收到 None 后 flush 剩余缓冲。</li>
+<li><strong>LLM 只调用一次</strong>，<code>stream_callback</code> 是 API 返回的逐 token 回调，不是多次 API 调用。</li>
+</ul>
+
+<h4>WebSocket 路径（<code>speak_stream_ws</code> + <code>openSpeechStream</code>）</h4>
+<pre class="ascii">
+Desktop Renderer (TypeScript)              Python Backend (aiohttp)
+────────────────────────────                ─────────────────────────
+openSpeechStream(wsUrl)
+  │ ws = new WebSocket(url)
+  │ ws.binaryType = 'arraybuffer'
+  │
+  │ ── {text: "你好"} ──────────────────→  speak_stream_ws(ws)
+  │ ── {text: "世界"} ──────────────────→    │
+  │ ── {done: true} ────────────────────→    │ text_q.put(delta)
+  │                                         │   │
+  │                                         │   ▼ SentenceChunker.feed(delta)
+  │                                         │   │ → "你好世界。" (完整句子)
+  │                                         │   ▼ streamer.stream(sentence)
+  │ ←── {type: "start", sample_rate: 24000} │   │ → PCM chunk 1
+  │ ←── [binary PCM] ──────────────────────  │   │ → PCM chunk 2
+  │ ←── [binary PCM] ──────────────────────  │   │ → PCM chunk 3
+  │                                         │   ▼ None (done) → flush
+  │ ←── {type: "end"} ─────────────────────  │
+  │
+  schedule(PCM):
+    AudioContext.createBuffer(1, samples, 24000)
+    buffer.getChannelData(0) = PCM → Float32
+    source = createBufferSource()
+    source.connect(destination)
+    source.start(max(currentTime + 0.05, nextStartAt))
+    nextStartAt = startAt + buffer.duration
+</pre>
+
+<p><strong>关键设计点：</strong></p>
+<ul>
+<li>一条 WS 连接 = 一次回复的语音 session，不是每句重连。</li>
+<li>客户端 <code>append(text)</code> 喂 LLM delta，<code>finish()</code> 标记结束。</li>
+<li>服务端 <code>_produce</code> 线程跑 <code>SentenceChunker</code> + <code>streamer.stream()</code>，PCM 块通过 <code>asyncio.Queue</code> 回到事件循环推给 WS。</li>
+<li>前端用 <code>AudioContext</code> 调度——每个 PCM 块 <code>createBufferSource().start(nextStartAt)</code>，<code>nextStartAt</code> 累加，音频块无缝拼接。</li>
+<li><strong>0.20.0 新增：</strong>全双工 barge-in——用户说话时打断 TTS 播放，生成阶段也能打断。</li>
+</ul>
+
+<h3>2.3 架构精华：三个解耦层</h3>
+
+<div class="box box-blue">
+<pre class="ascii">
+┌─────────────┐     ┌──────────────┐     ┌──────────────┐     ┌─────────────┐
+│  LLM 输出    │────→│  分句/分块    │────→│  合成引擎    │────→│  播放器     │
+│  (token流)   │     │  (Chunker)   │     │  (Provider)  │     │  (Device)   │
+└─────────────┘     └──────────────┘     └──────────────┘     └─────────────┘
+  生产者              缓冲切割              逐句合成              逐块播放
+  一次调用            增量切割              边收边合成            边收边播
+  Queue 解耦          不等全文              不等全句              不等全曲
+</pre>
+<p>每一层都是<strong>增量处理</strong>——上一层不等下一层，下一层不等上一层。Queue 做缓冲。</p>
+</div>
+
+<div class="divider"></div>
+
+<!-- ==================== 方案A ==================== -->
+<h2 id="arch-a">3. 通道A：服务端流式（A-1 MIDI事件流 + A-2 PCM音频流）</h2>
+
+<h3>3.1 核心思路</h3>
+
+<p>此通道用于 Linux 服务器远程部署。<strong>昨晚已验证推 MIDI 事件方案基本可用，音色可接受</strong>。</p>
+
+<p>通道A有两种传输方案，<strong>都需实现，对比验收后再决定取舍</strong>：</p>
+
+<table>
+<tr><th></th><th>A-1：MIDI 事件流</th><th>A-2：PCM 音频流</th></tr>
+<tr><td><strong>传输内容</strong></td><td>note_on/note_off JSON，几字节/事件</td><td>44100Hz×2ch int16 PCM，~176KB/s</td></tr>
+<tr><td><strong>合成位置</strong></td><td>浏览器端 Tone.js + Salamander 采样</td><td>服务端 FluidSynth + SoundFont</td></tr>
+<tr><td><strong>服务器负担</strong></td><td>几乎为零</td><td>+200MB 内存 + CPU 合成</td></tr>
+<tr><td><strong>SSH 隧道带宽</strong></td><td>极小</td><td>大，PCM 流过隧道</td></tr>
+<tr><td><strong>浏览器依赖</strong></td><td>Tone.js + Salamander 采样文件</td><td>AudioContext（浏览器内置）</td></tr>
+<tr><td><strong>已验证</strong></td><td>✅ 昨晚验证可用</td><td>❌ 待实现</td></tr>
+<tr><td><strong>音色</strong></td><td>Salamander 采样（可接受）</td><td>取决于 SoundFont（可升级）</td></tr>
+<tr><td><strong>时序控制</strong></td><td>浏览器端 Tone.js 调度</td><td>服务端 PCM 精确时序嵌入</td></tr>
+</table>
+
+<p>两个方案共享 PhraseChunker 切分逻辑和 MIDI 事件格式，差异仅在<strong>传输什么</strong>和<strong>在哪里合成</strong>。</p>
+
+<p>与 TTS 的三层架构对应关系（A-2 PCM 方案最接近 TTS）：</p>
+
+<table>
+<tr><th>TTS</th><th>钢琴</th><th>对应关系</th></tr>
+<tr><td>token</td><td>note</td><td>最小单元</td></tr>
+<tr><td>词</td><td>小节</td><td>有意义但不是完整表达</td></tr>
+<tr><td>LLM 输出 token 流</td><td>LLM 输出 MIDI 事件流</td><td>一次 API 调用，stream_callback 逐事件输出</td></tr>
+<tr><td>SentenceChunker 切句</td><td>PhraseChunker 切乐句</td><td>累积事件到乐句边界，输出一个完整乐句（4-8小节）</td></tr>
+<tr><td>StreamingTTSProvider 合成 PCM</td><td>MIDI Synth 合成音频（仅 A-2）</td><td>收到一个乐句 → 合成 PCM 音频块</td></tr>
+<tr><td>sounddevice / AudioContext 播放</td><td>浏览器 AudioContext 播放</td><td>PCM 块 → createBufferSource → start(nextStartAt)</td></tr>
+</table>
+
+<h3>3.2 架构图</h3>
+
+<h4>A-1：MIDI 事件流（昨晚已验证可用，待升级为 LLM 流式输出）</h4>
+
+<pre class="ascii">
+┌──────────────────────────────────────────────────────────────────────────┐
+│                          Hermes Agent (Python)                             │
+│                                                                            │
+│  ┌──────────────┐    ┌───────────────┐    ┌─────────────────────────────┐ │
+│  │  LLM stream  │    │  LineChunker  │    │  WebSocket 端点              │ │
+│  │  response    │───→│  (遇换行切    │───→│  /api/piano/stream           │ │
+│  │  (逐token)   │    │   出事件)     │    │                              │ │
+│  └──────────────┘    └───────────────┘    │  ┌──────────────────────┐  │ │
+│                       stream_callback     │  │ PhraseChunker        │  │ │
+│                       → midi_queue        │  │ (三层切乐句)           │  │ │
+│                                            │  └──────────┬───────────┘  │ │
+│                                            │  逐乐句推送 MIDI 事件 JSON  │ │
+│                                            └─────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────────────────┘
+                                              │
+                                              │ WebSocket (JSON MIDI events)
+                                              ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│                        浏览器 (Tone.js)                                     │
+│                                                                            │
+│  ws.onmessage(JSON) → note_on/note_off:                                    │
+│    Tone.js Sampler.triggerAttack(pitch, time)                              │
+│    Tone.js Transport 调度，按 time_ms 排序播放                              │
+│                                                                            │
+│  合成在浏览器端完成，服务端零音频处理                                        │
+└──────────────────────────────────────────────────────────────────────────┘
+</pre>
+
+<h4>A-2：PCM 音频流（类比 TTS speak-stream，待实现）</h4>
+
+<pre class="ascii">
+┌──────────────────────────────────────────────────────────────────────────┐
+│                          Hermes Agent (Python)                             │
+│                                                                            │
+│  ┌──────────────┐    ┌───────────────┐    ┌─────────────────────────────┐ │
+│  │  LLM stream  │    │  LineChunker  │    │  WebSocket 端点              │ │
+│  │  response    │───→│  (遇换行切    │───→│  /api/piano/stream           │ │
+│  │  (逐token)   │    │   出事件)     │    │                              │ │
+│  └──────────────┘    └───────────────┘    │  ┌──────────────────────┐  │ │
+│                       stream_callback     │  │ PhraseChunker        │  │ │
+│                       → midi_queue        │  │ (三层切乐句)           │  │ │
+│                                            │  └──────────┬───────────┘  │ │
+│                                            │             │              │ │
+│                                            │  ┌──────────▼───────────┐  │ │
+│                                            │  │ MIDI 合成器           │  │ │
+│                                            │  │ (FluidSynth)          │  │ │
+│                                            │  │ 乐句MIDI → PCM 块     │  │ │
+│                                            │  └──────────┬───────────┘  │ │
+│                                            │     PCM 块 → ws.send_bytes  │ │
+│                                            └─────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────────────────┘
+                                              │
+                                              │ WebSocket (binary PCM)
+                                              ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│                        浏览器 (AudioContext)                                │
+│                                                                            │
+│  ws.onmessage(binary) → schedule(PCM):                                     │
+│    AudioContext.createBuffer(channels, samples, sampleRate)                │
+│    buffer.getChannelData(0) = PCM → Float32                                │
+│    source = createBufferSource()                                           │
+│    source.connect(destination)                                             │
+│    source.start(max(currentTime + 0.05, nextStartAt))                      │
+│    nextStartAt = startAt + buffer.duration                                 │
+│                                                                            │
+│  ws.onmessage(JSON) → {type: "start", sample_rate, tempo} / {type: "end"} │
+└──────────────────────────────────────────────────────────────────────────┘
+</pre>
+
+<h3>3.3 关键组件设计</h3>
+
+<h4>3.3.1 LLM 必须流式输出 MIDI</h4>
+
+<div class="box box-red">
+<p><strong>硬要求：LLM 必须用 stream 输出 MIDI 事件，不能一次性完整输出后再生效。</strong></p>
+<p>如果 LLM 先全部算好再交给脚本播放，那就是点歌机——不管推送是否分乐句，本质上都是"预计算 + 回放"，不是"边想边弹"。</p>
+<p>真正的流式：LLM 的 streaming response 逐 token 输出，下游边收边解析边合成边播放。和 TTS 的 <code>stream_callback(token)</code> 完全同构。</p>
+</div>
+
+<p>TTS 的流式链路：</p>
+<pre class="ascii">
+LLM streaming response → stream_callback(token) → text_queue → SentenceChunker → TTS合成 → 播放
+                         ↑ 逐 token 回调，不是等全部出完
+</pre>
+
+<p>钢琴的流式链路（必须同构）：</p>
+<pre class="ascii">
+LLM streaming response → stream_callback(token) → midi_queue → PhraseChunker → 合成 → 播放
+                         ↑ 逐 token 回调，增量解析出 MIDI 事件
+</pre>
+
+<p><strong>关键问题：怎么从 token 流里增量解析 MIDI 事件？</strong></p>
+
+<p>TTS 的 SentenceChunker 靠检测句号切句——每收到一个 token 就追加到缓冲区，遇到句号就切出一个完整句子。钢琴需要同样的机制：每收到一个 token 就追加到缓冲区，遇到<strong>行尾换行符</strong>就切出一个完整的 MIDI 事件。</p>
+
+<p>这就要求 LLM 输出格式是<strong>一行一个事件</strong>，而不是一个大的 JSON 数组：</p>
+
+<pre class="ascii">
+LLM streaming output（行格式，每行一个 MIDI 事件）:
+
+NOTE_ON  60 100 0       ← 第1行出来就能解析、就能入队
+NOTE_OFF 60 0   500     ← 第2行出来就能解析、就能入队
+NOTE_ON  64 100 500     ← 第3行...
+NOTE_OFF 64 0   1000
+NOTE_ON  67 100 1000
+PHRASE_END                ← 乐句边界标记
+NOTE_OFF 67 0   1500
+NOTE_ON  72 100 1500
+...
+
+↑ 每遇到换行符 → 解出一个事件 → queue.put(event)
+↑ 遇到 PHRASE_END → PhraseChunker 输出一个完整乐句 → 触发合成推送
+↑ 不等全部出完，第一个事件出来就可以开始入队
+</pre>
+
+<div class="box box-yellow">
+<p><strong>为什么不用 JSON 数组？</strong></p>
+<p>如果 LLM 输出 <code>[{"type":"note_on","pitch":60,...}, {...}, ...]</code>，token 级增量解析非常困难——
+JSON 的 token 边界和事件边界不对齐，你不知道一个事件的 JSON 在哪个 token 结束。
+而行格式天然对齐：一行 = 一个事件，换行符就是事件边界，和 SentenceChunker 检测句号一模一样。</p>
+</div>
+
+<h4>3.3.2 与 TTS 架构的精确对应</h4>
+
+<table>
+<tr><th>TTS 组件</th><th>钢琴组件</th><th>对应关系</th></tr>
+<tr><td>LLM streaming response</td><td>LLM streaming response</td><td>完全相同：API 层面的 token 流</td></tr>
+<tr><td><code>stream_callback(token)</code></td><td><code>stream_callback(token)</code></td><td>完全相同：逐 token 回调</td></tr>
+<tr><td><code>text_queue.put(delta)</code></td><td><code>midi_queue.put(delta)</code></td><td>完全相同：token delta 入队</td></tr>
+<tr><td>SentenceChunker.feed(delta)</td><td>LineChunker.feed(delta)</td><td>增量切割：TTS 遇句号切句，钢琴遇换行切事件</td></tr>
+<tr><td>yield sentence → TTS 合成</td><td>yield event → queue 入队</td><td>切出单元即送下游</td></tr>
+<tr><td>—</td><td>PhraseChunker</td><td>钢琴多一层：累积事件到乐句边界才触发合成推送</td></tr>
+<tr><td>TTS Provider 合成 PCM</td><td>MIDI 合成（Tone.js / FluidSynth）</td><td>收到一个乐句 → 合成音频</td></tr>
+<tr><td>sounddevice / AudioContext 播放</td><td>浏览器 AudioContext 播放</td><td>边收边播</td></tr>
+</table>
+
+<p><strong>关键区别：钢琴比 TTS 多一层 PhraseChunker。</strong></p>
+<p>TTS 的切割单元（句子）就是合成单元——切出一句就合成一句。钢琴的切割单元（事件/行）比合成单元（乐句）小——
+先由 LineChunker 切出单个事件入队，再由 PhraseChunker 累积事件到乐句边界触发合成推送。
+这是因为单个音符太小没有意义，必须攒到一个乐句才能合成推送。</p>
+
+<div class="box box-green">
+<p><strong>这样设计的好处：</strong></p>
+<ul>
+<li><strong>LLM 真正流式输出</strong>——streaming response 逐 token 出，第一个事件出来就开始入队，不等全部出完</li>
+<li><strong>与 TTS 架构完全同构</strong>——同样的 stream_callback → queue → chunker → 合成 → 播放 链路</li>
+<li><strong>不是点歌机</strong>——LLM 边想边出，下游边收边弹，真正的实时演奏</li>
+<li><strong>PhraseChunker 自然嵌入</strong>——在事件入队和合成推送之间，作为缓冲层</li>
+</ul>
+</div>
+
+<h4>3.3.3 服务端流式推送</h4>
+
+<p>当前的 <code>play_events</code> 一次性把所有事件推到 deque，scheduler 逐个弹出推给 WS。需要改为按乐句流式推送。两种传输方案：</p>
+
+<h4>A-1：推 MIDI 事件（昨晚已验证，待升级为 LLM 流式输出）</h4>
+
+<pre class="ascii">
+方案A-1: LLM 流式输出 MIDI 事件，浏览器 Tone.js 合成
+═══════════════════════════════════════════════════
+
+LLM streaming response (逐 token 输出，行格式)
+         │
+         ▼
+服务端 (Python):
+  ┌─────────────────────────────────────────────────┐
+  │  stream_callback(token) → LineChunker            │
+  │    遇换行 → 解出一个 MIDI 事件 → midi_queue      │
+  │                                                  │
+  │  PhraseChunker 从 queue 读事件，积到乐句边界      │
+  │                                                  │
+  │  for each phrase:                               │
+  │    ws.send_json(phrase_midi_events)             │
+  │                                                  │
+  │  服务端不做音频处理，只转发 MIDI 事件              │
+  └─────────────────────────────────────────────────┘
+         │
+         │ JSON MIDI events (WebSocket)
+         ▼
+浏览器:
+  ┌─────────────────────────────────────────────────┐
+  │  Tone.js Sampler + Salamander 采样               │
+  │                                                  │
+  │  ws.onmessage(JSON) → events:                   │
+  │    for each event:                              │
+  │      sampler.triggerAttack(pitch, time_ms)      │
+  │      setTimeout → triggerRelease(duration_ms)   │
+  │                                                  │
+  │  合成在浏览器端完成                                │
+  └─────────────────────────────────────────────────┘
+</pre>
+
+<h4>A-2：推 PCM 音频（类比 TTS speak-stream，待实现）</h4>
+
+<pre class="ascii">
+方案A-2: LLM 流式输出 MIDI，服务端合成 PCM，浏览器 AudioContext 播放
+═══════════════════════════════════════════════════
+
+LLM streaming response (逐 token 输出，行格式)
+         │
+         ▼
+服务端 (Python):
+  ┌─────────────────────────────────────────────────┐
+  │  stream_callback(token) → LineChunker            │
+  │    遇换行 → 解出一个 MIDI 事件 → midi_queue      │
+  │                                                  │
+  │  PhraseChunker 从 queue 读事件，积到乐句边界      │
+  │                                                  │
+  │  for each phrase:                               │
+  │    pcm_chunk = fluidsynth.render(phrase_events) │
+  │    ws.send_bytes(pcm_chunk)                      │
+  │                                                  │
+  │  ≈ TTS 的 streamer.stream(sentence) → PCM chunk  │
+  └─────────────────────────────────────────────────┘
+         │
+         │ binary PCM frames (WebSocket)
+         ▼
+浏览器:
+  ┌─────────────────────────────────────────────────┐
+  │  AudioContext (同 Hermes voice-playback.ts)      │
+  │                                                  │
+  │  ws.onmessage(binary) → schedule(PCM):           │
+  │    createBuffer → createBufferSource             │
+  │    source.start(nextStartAt)                     │
+  │    nextStartAt += buffer.duration                │
+  │                                                  │
+  │  ≈ TTS 前端的 openSpeechStream                    │
+  └─────────────────────────────────────────────────┘
+</pre>
+
+<h4>3.3.4 PhraseChunker：三层乐句切分策略</h4>
+
+<div class="box box-blue">
+<p><strong>核心类比：</strong>TTS 用 SentenceChunker 检测句号切句，钢琴用 PhraseChunker 检测乐句边界切乐句。
+乐句（phrase）是音乐的基本表达单元，通常 4-8 小节，有自己的呼吸、走向和终止式——就像一句话有主谓宾和句号。
+<strong>小节太短了，就像一个词，不是完整的表达。</strong></p>
+</div>
+
+<p><strong>三层切分策略（按优先级）：</strong></p>
+
+<table>
+<tr><th>优先级</th><th>策略</th><th>类比 TTS</th><th>触发条件</th></tr>
+<tr><td><strong>1（主）</strong></td><td>LLM 标记</td><td>类似文章里标句号</td><td>大脑输出 MIDI 时同时标注 <code>phrase_end: true</code></td></tr>
+<tr><td><strong>2（辅）</strong></td><td>休止间隙</td><td>类似检测换行/停顿</td><td>两个音符间出现较长休止（如 > 半拍）</td></tr>
+<tr><td><strong>3（兜底）</strong></td><td>8小节硬上限</td><td>类似最长句子截断</td><td>累积超过 8 小节仍未触发任何断句</td></tr>
+</table>
+
+<div class="box box-green">
+<p><strong>为什么选这三层：</strong></p>
+<ul>
+<li><strong>LLM 标记为主</strong>：大脑在诠释乐谱时已经理解了乐句结构（起承转合、终止式位置），让它顺手标出来最自然、最准确。就像写文章时打句号一样——作者最清楚句子在哪里结束。</li>
+<li><strong>休止间隙为辅</strong>：有些乐谱没有显式标记，但音乐本身的呼吸感会体现在休止上。两个乐句之间通常有短暂停顿，检测到较长休止就自动断句。类似 TTS 检测换行或较长停顿。</li>
+<li><strong>8小节硬上限兜底</strong>：防止一个乐句太长一直切不出来。古典音乐中乐句通常 4-8 小节，超过 8 小节还没断句大概率是标记遗漏，强制截断确保流式管道不会饿死。</li>
+</ul>
+</div>
+
+<h4>3.3.5 服务端合成器选型</h4>
+
+<table>
+<tr><th>方案</th><th>依赖</th><th>音质</th><th>内存</th><th>流式支持</th></tr>
+<tr><td><strong>FluidSynth</strong> (推荐)</td><td>libfluidsynth + SoundFont</td><td>✅ 真钢琴音色</td><td>~100-200MB</td><td>✅ 逐块渲染 PCM</td></tr>
+<tr><td>timidity</td><td>timidity++ + GUS patches</td><td>⚠️ 一般</td><td>~50MB</td><td>⚠️ 需管道</td></tr>
+<tr><td>pretty_midi + fluidsynth</td><td>Python 绑定</td><td>✅ 同 FluidSynth</td><td>同上</td><td>✅</td></tr>
+<tr><td>当前 Tone.js 浏览器端</td><td>无</td><td>✅ Salamander 采样</td><td>0（浏览器）</td><td>❌ 事件驱动非 PCM 流</td></tr>
+</table>
+
+<div class="box box-yellow">
+<p><strong>FluidSynth 的流式渲染：</strong>FluidSynth 支持逐块渲染 PCM——给定 MIDI 事件和时间长度，
+输出一段 int16 PCM。可以按乐句渲染，每个乐句一个 PCM 块，通过 WS 推给浏览器。
+这和 TTS 的 <code>streamer.stream(sentence) → Iterator[PCM chunks]</code> 完全同构。</p>
+<p><strong>内存评估：</strong>服务器 3.5G 内存，FluidSynth + SoundFont 约 100-200MB，当前已用 1.8G，
+剩余 1.7G 足够。但需注意 oemer 的前车之鉴——别在同一进程里跑太多东西。</p>
+<p><strong>独立进程：</strong>钢琴房服务已独立部署在 <code>/mnt/piano-room</code>，用 <code>systemctl --user</code> 管理，
+不污染 Hermes venv。FluidSynth 装在钢琴房自己的 venv 里。</p>
+</div>
+
+<h4>3.3.6 协议设计</h4>
+
+<h4>A-1：MIDI 事件流协议</h4>
+<pre class="ascii">
+WebSocket 端点: /api/piano/stream?type=midi
+
+客户端 → 服务端:
+  {"action": "start", "midi": [...events...], "tempo": 120}
+  {"action": "stop"}                          // barge-in
+
+服务端 → 客户端:
+  {"type": "start", "tempo": 120}
+  {"type": "phrase", "events": [...midi events...], "phrase_id": 0}  // 逐乐句
+  {"type": "phrase", "events": [...midi events...], "phrase_id": 1}
+  ...
+  {"type": "end"}                             // 播放结束
+
+  {"type": "error", "message": "..."}         // 错误
+</pre>
+
+<h4>A-2：PCM 音频流协议</h4>
+<pre class="ascii">
+WebSocket 端点: /api/piano/stream?type=pcm
+
+客户端 → 服务端:
+  {"action": "start", "midi": [...events...], "tempo": 120}
+  {"action": "stop"}                          // barge-in
+
+服务端 → 客户端:
+  {"type": "start", "sample_rate": 44100, "channels": 2}
+  [binary PCM chunk]                          // 逐乐句音频
+  [binary PCM chunk]
+  ...
+  {"type": "end"}                             // 播放结束
+
+  {"type": "error", "message": "..."}         // 错误
+</pre>
+
+<h4>3.3.7 服务端实现骨架</h4>
+
+<h4>A-1：MIDI 事件流服务端（LLM 流式输出 + LineChunker）</h4>
+<pre><code>
+# piano_stream_midi.py — 服务端 MIDI 事件流 WS 端点
+# LLM streaming response → LineChunker → midi_queue → PhraseChunker → WS 推送
+import asyncio, json
+from aiohttp import web, WSMsgType
+from collections import deque
+
+class LineChunker:
+    """增量切割器：逐 token 追加，遇换行切出一个完整行。
+    类比 TTS 的 SentenceChunker 遇句号切句。"""
+    def __init__(self):
+        self.buffer = ""
+    
+    def feed(self, token: str):
+        """喂入一个 token delta，返回切出的完整行列表（0或多行）。"""
+        self.buffer += token
+        lines = []
+        while "\n" in self.buffer:
+            line, self.buffer = self.buffer.split("\n", 1)
+            if line.strip():
+                lines.append(line.strip())
+        return lines
+
+def parse_midi_event(line: str) -> dict:
+    """解析一行文本为 MIDI 事件。
+    格式: NOTE_ON pitch velocity time_ms  /  NOTE_OFF pitch 0 time_ms  /  PHRASE_END"""
+    parts = line.split()
+    if parts[0] == "PHRASE_END":
+        return {"type": "phrase_end"}
+    return {
+        "type": parts[0].lower(),  # note_on / note_off
+        "pitch": int(parts[1]),
+        "velocity": int(parts[2]),
+        "time_ms": int(parts[3]),
+    }
+
+async def handle_piano_stream_midi(request):
+    ws = web.WebSocketResponse()
+    await ws.prepare(request)
+
+    async for msg in ws:
+        if msg.type == WSMsgType.TEXT:
+            data = json.loads(msg.data)
+            if data.get('action') == 'start':
+                prompt = data['prompt']  # LLM 的 prompt（不是预计算好的 MIDI）
+                tempo = data.get('tempo', 120)
+                await ws.send_json({'type': 'start', 'tempo': tempo})
+
+                # 启动 LLM streaming response
+                chunker = LineChunker()
+                phrase_events = []
+                phrase_id = 0
+                measure_count = 0
+
+                async for token in llm_stream(prompt):  # LLM 逐 token 输出
+                    lines = chunker.feed(token)
+                    for line in lines:
+                        event = parse_midi_event(line)
+                        if event["type"] == "phrase_end":
+                            # 乐句边界：推送当前积攒的乐句
+                            await ws.send_json({
+                                'type': 'phrase',
+                                'events': phrase_events,
+                                'phrase_id': phrase_id
+                            })
+                            phrase_events = []
+                            phrase_id += 1
+                            measure_count = 0
+                        else:
+                            phrase_events.append(event)
+                            # 8小节硬上限兜底（需根据 time_ms 计算）
+                            # ...
+                
+                # flush 剩余
+                if phrase_events:
+                    await ws.send_json({
+                        'type': 'phrase',
+                        'events': phrase_events,
+                        'phrase_id': phrase_id
+                    })
+
+                await ws.send_json({'type': 'end'})
+
+            elif data.get('action') == 'stop':
+                break
+
+    return ws
+</code></pre>
+
+<h4>A-2：PCM 音频流服务端（FluidSynth 合成）</h4>
+
+<pre><code>
+# piano_stream.py — 服务端流式合成 WS 端点
+import asyncio, json, struct
+from aiohttp import web, WSMsgType
+import fluidsynth
+
+class PianoStreamer:
+    def __init__(self, soundfont_path: str, sample_rate: int = 44100):
+        self.synth = fluidsynth.Synth()
+        self.synth.start(driver='file')
+        self.sfid = self.synth.sfload(soundfont_path)
+        self.sample_rate = sample_rate
+
+    def render_events(self, events: list, duration_ms: int) -> bytes:
+        """渲染一段 MIDI 事件为 PCM，类比 TTS streamer.stream(sentence)"""
+        for ev in events:
+            if ev.type == 'note_on':
+                self.synth.noteon(0, ev.pitch, ev.velocity)
+            elif ev.type == 'note_off':
+                self.synth.noteoff(0, ev.pitch)
+
+        samples = int(self.sample_rate * duration_ms / 1000)
+        pcm = self.synth.get_samples(samples)
+        # int16 stereo → bytes
+        return struct.pack(f'{len(pcm)*2}h', *pcm)
+
+async def handle_piano_stream(request):
+    ws = web.WebSocketResponse()
+    await ws.prepare(request)
+
+    streamer = request.app['piano_streamer']
+
+    async for msg in ws:
+        if msg.type == WSMsgType.TEXT:
+            data = json.loads(msg.data)
+            if data.get('action') == 'start':
+                events = data['midi']
+                tempo = data.get('tempo', 120)
+                await ws.send_json({'type': 'start', 'sample_rate': 44100, 'channels': 2})
+
+                # 按乐句切分并逐块渲染推送
+                phrases = split_into_phrases(events, tempo)
+                for phrase_events, duration_ms in phrases:
+                    pcm = streamer.render_events(phrase_events, duration_ms)
+                    await ws.send_bytes(pcm)
+
+                await ws.send_json({'type': 'end'})
+
+            elif data.get('action') == 'stop':
+                break
+
+    return ws
+</code></pre>
+
+<h4>3.3.8 前端实现骨架</h4>
+
+<h4>A-1：MIDI 事件流前端（Tone.js 合成）</h4>
+<pre><code>
+// piano-stream-midi.js — 浏览器端 Tone.js 流式播放
+async function startPianoStreamMidi(midiEvents, tempo = 120) {
+    const ws = new WebSocket(`ws://${location.host}/api/piano/stream?type=midi`);
+
+    // Tone.js Sampler 初始化（Salamander 采样）
+    const sampler = new Tone.Sampler({
+        urls: { "C4": "C4.mp3", /* ... */ },
+        baseUrl: "/samples/salamander/"
+    }).toDestination();
+
+    await Tone.start(); // 需用户手势解锁
+
+    ws.onmessage = (event) => {
+        const frame = JSON.parse(event.data);
+        if (frame.type === 'start') {
+            Tone.Transport.bpm.value = frame.tempo;
+        } else if (frame.type === 'phrase') {
+            // 逐乐句接收 MIDI 事件，调度到 Tone.js
+            for (const ev of frame.events) {
+                const time = ev.time_ms / 1000;
+                if (ev.type === 'note_on') {
+                    sampler.triggerAttack(ev.pitch, time, ev.velocity / 127);
+                } else if (ev.type === 'note_off') {
+                    sampler.triggerRelease(ev.pitch, time);
+                }
+            }
+        }
+    };
+
+    ws.onopen = () => {
+        ws.send(JSON.stringify({ action: 'start', midi: midiEvents, tempo }));
+    };
+
+    return ws;
+}
+</code></pre>
+
+<h4>A-2：PCM 音频流前端（类比 <code>openSpeechStream</code>）</h4>
+
+<pre><code>
+// piano-stream.js — 浏览器端流式播放（直接移植 voice-playback.ts 模式）
+async function startPianoStream(midiEvents, tempo = 120) {
+    const ws = new WebSocket(`ws://${location.host}/api/piano/stream`);
+    ws.binaryType = 'arraybuffer';
+
+    let context = null;
+    let sampleRate = 44100;
+    let nextStartAt = 0;
+    let carry = null;
+
+    ws.onmessage = (event) => {
+        if (typeof event.data === 'string') {
+            const frame = JSON.parse(event.data);
+            if (frame.type === 'start') {
+                sampleRate = frame.sample_rate;
+                context = new AudioContext({ sampleRate });
+                nextStartAt = 0;
+            } else if (frame.type === 'end') {
+                // 等最后一个 buffer 播完
+            }
+        } else {
+            // binary PCM → schedule playback
+            const pcm = new Int16Array(event.data);
+            const buffer = context.createBuffer(2, pcm.length / 2, sampleRate);
+            // de-interleave stereo
+            for (let i = 0; i < pcm.length / 2; i++) {
+                buffer.getChannelData(0)[i] = pcm[i * 2] / 32768;
+                buffer.getChannelData(1)[i] = pcm[i * 2 + 1] / 32768;
+            }
+            const source = context.createBufferSource();
+            source.connect(context.destination);
+            source.start(Math.max(context.currentTime + 0.05, nextStartAt));
+            nextStartAt = Math.max(context.currentTime + 0.05, nextStartAt) + buffer.duration;
+        }
+    };
+
+    ws.onopen = () => {
+        ws.send(JSON.stringify({ action: 'start', midi: midiEvents, tempo }));
+    };
+
+    return ws;
+}
+</code></pre>
+
+<div class="divider"></div>
+
+<!-- ==================== 方案B ==================== -->
+<h2 id="arch-b">4. 通道B：Windows 桌面版</h2>
+
+<h3>4.1 思路</h3>
+
+<p>Hermes Desktop 是 Electron 应用（<code>apps/desktop</code>），已经有一整套音频流式基础设施。
+此通道用于 Windows 本机，<strong>本机合成本机播放</strong>，零延迟。复用 Hermes 已有的 <code>openSpeechStream</code> / <code>speak_stream_ws</code> 架构，
+钢琴流只是换了一个"合成器"。</p>
+
+<h3>4.2 架构图</h3>
+
+<pre class="ascii">
+┌──────────────────────────────────────────────────────────────────────────┐
+│                    Windows 桌面 (Electron + React)                         │
+│                                                                            │
+│  ┌──────────────────────────────────────────────────────────────────────┐ │
+│  │  Renderer (React + Web Audio)                                        │ │
+│  │                                                                      │ │
+│  │  use-voice-conversation.ts 的模式 → use-piano-stream.ts              │ │
+│  │                                                                      │ │
+│  │  openPianoStream(wsUrl):                                             │ │
+│  │    ws = new WebSocket('/api/piano/stream')                           │ │
+│  │    ws.onmessage(binary) → AudioContext.createBufferSource            │ │
+│  │    source.start(nextStartAt)                                         │ │
+│  │    nextStartAt += buffer.duration                                    │ │
+│  │                                                                      │ │
+│  │  ≈ 完全复用 openSpeechStream 的 schedule() 逻辑                       │ │
+│  └──────────────────────────────────────────────────────────────────────┘ │
+│                                  │                                         │
+│                                  │ WebSocket (local)                       │
+│                                  ▼                                         │
+│  ┌──────────────────────────────────────────────────────────────────────┐ │
+│  │  Electron Main (Node.js)                                             │ │
+│  │                                                                      │ │
+│  │  piano-stream-handler.ts:                                            │ │
+│  │    收到 LLM 的 MIDI 事件 → 调用本地 FluidSynth/midi 库合成 PCM        │ │
+│  │    → ws.send_bytes(pcm_chunk)                                        │ │
+│  │                                                                      │ │
+│  │  或: 转发给远程 Hermes 后端的 /api/piano/stream                       │ │
+│  └──────────────────────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────────────────┘
+                              或
+┌──────────────────────────────────────────────────────────────────────────┐
+│                    远程 Hermes 后端 (服务器)                               │
+│                                                                            │
+│  /api/piano/stream WS 端点 (同方案A)                                       │
+│  FluidSynth 合成 → PCM 块 → WS binary frames                              │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+</pre>
+
+<h3>4.3 桌面版的优势</h3>
+
+<div class="box box-green">
+<h4>✅ 更容易实现的理由</h4>
+<ul>
+<li><strong>音频基础设施已就绪</strong>：<code>voice-playback.ts</code> 的 <code>openSpeechStream</code> + <code>schedule(PCM)</code> 已经在 Electron 里跑通了。钢琴流只是换合成器。</li>
+<li><strong>AudioContext 在桌面端天然可用</strong>：不像浏览器需要用户手势解锁，Electron 的 AudioContext 不受 <code>suspended</code> 限制。</li>
+<li><strong>本地合成无延迟</strong>：FluidSynth 在本地跑，合成延迟趋近于 0。服务器 3.5G 内存不够的问题不存在——用户 PC 内存充足。</li>
+<li><strong>不需要 SSH 隧道</strong>：当前方案通过 <code>localhost:8768</code> SSH 隧道访问，延迟 + 复杂。桌面版直接本地运行。</li>
+<li><strong>SoundFont 可选</strong>：桌面端可以用更大的 SoundFont（几百 MB 甚至 GB 级），音质远超服务器上跑的轻量 SoundFont。</li>
+<li><strong>Hermes 0.20.0 已有全双工 barge-in</strong>：<code>voice-barge-in.ts</code> 的 VAD 监听可以直接复用——用户说"停"就能中断演奏。</li>
+</ul>
+</div>
+
+<h3>4.4 桌面版的劣势</h3>
+
+<div class="box box-red">
+<h4>❌ 需要考虑的问题</h4>
+<ul>
+<li><strong>FluidSynth 在 Windows 上的部署</strong>：需要 <code>fluidsynth.dll</code> + SoundFont 文件。可用 <code>pyfluidsynth</code> 或 Node.js 的 <code>fluidsynth</code> 绑定。但 Electron 主进程是 Node.js，需要 native addon。</li>
+<li><strong>替代方案：Tone.js 在 Electron 里跑</strong>：Electron 有 Chromium 渲染进程，Tone.js 完全可用。等于把当前的浏览器方案搬到 Electron 里，但不再需要 SSH 隧道。</li>
+<li><strong>最简单方案：MIDI 直接交给 Windows 内置合成器</strong>：Windows 有内置的 Microsoft GS Wavetable Synth，可以用 Web MIDI API 直接发送 MIDI 事件给系统合成器。不需要 FluidSynth，不需要 SoundFont，零依赖。</li>
+<li><strong>开发工作量</strong>：需要在 Hermes Desktop 里加一个新的"钢琴房"界面/面板，或者在现有 composer 里集成。</li>
+</ul>
+</div>
+
+<h3>4.5 桌面版的三条子路径</h3>
+
+<table>
+<tr><th>路径</th><th>合成方式</th><th>复杂度</th><th>音质</th><th>推荐度</th></tr>
+<tr><td><strong>B-1: Web MIDI API</strong></td><td>Windows 内置合成器</td><td>⭐ 最低</td><td>⚠️ 一般（GS Wavetable）</td><td>快速验证</td></tr>
+<tr><td><strong>B-2: Tone.js in Electron</strong></td><td>Salmonder 采样（当前方案移植）</td><td>⭐⭐ 低</td><td>✅ 好</td><td>推荐</td></tr>
+<tr><td><strong>B-3: FluidSynth native</strong></td><td>FluidSynth + 大 SoundFont</td><td>⭐⭐⭐ 中</td><td>✅✅ 最佳</td><td>长期目标</td></tr>
+</table>
+
+<h4>B-1: Web MIDI API（最快验证）</h4>
+<pre><code>
+// Electron renderer 里直接用 Web MIDI
+const midiAccess = await navigator.requestMIDIAccess();
+const output = [...midiAccess.outputs.values()][0]; // Windows GS Wavetable Synth
+
+// LLM 输出 MIDI 事件 → 直接发给系统合成器
+function playEvent(event) {
+    if (event.type === 'note_on') {
+        output.send([0x90, event.pitch, event.velocity]);
+        // 自动 note_off
+        setTimeout(() => output.send([0x80, event.pitch, 0]), event.duration_ms);
+    }
+}
+</code></pre>
+<p>优点：零依赖，Windows 自带合成器。缺点：音色一般（GS Wavetable 是老牌合成器，不是真钢琴采样）。</p>
+
+<h4>B-2: Tone.js in Electron（推荐）</h4>
+<p>把当前的 <code>templates/index.html</code> 直接搬到 Electron 的 renderer 里。不再需要 SSH 隧道、不再需要服务器。
+FluidSynth 合成可以跑在 Electron main process（Node.js native addon）或直接在 renderer 里用 Tone.js。
+关键改进：<strong>LLM 的 MIDI 事件流通过 Hermes 的 stream_callback 机制推给前端</strong>，而不是 HTTP API。</p>
+
+<h4>B-3: FluidSynth native（长期目标）</h4>
+<p>Electron main process 加载 FluidSynth native addon，用大 SoundFont（如 FluidR3_GM 140MB 或更高级的钢琴专用 SoundFont）。
+合成 PCM 块 → IPC → renderer 的 AudioContext 播放。音质最佳，但需要 native addon 编译和分发。</p>
+
+<div class="divider"></div>
+
+<!-- ==================== 对比 ==================== -->
+<h2 id="compare">5. 三方案对比</h2>
+
+<div class="box box-blue">
+<p><strong>定位：三个方案并行实现，对比验收后再取舍。不提前砍方案。</strong></p>
+<ul>
+<li><strong>通道A-1（MIDI事件流）</strong>：服务端推MIDI事件，浏览器Tone.js合成。<strong>昨晚已验证可用，音色可接受。</strong>带宽极小，服务器零负担。适合带宽受限的远程访问。</li>
+<li><strong>通道A-2（PCM音频流）</strong>：服务端FluidSynth合成PCM，浏览器AudioContext播放。类比TTS。带宽大，服务器有负担。适合音质优先的远程访问。</li>
+<li><strong>通道B（桌面版）</strong>：Windows本机，本机合成本机播放。零延迟，大SoundFont。适合日常本地使用。</li>
+</ul>
+<p>三个方案共享同一套大脑（LLM诠释）和 PhraseChunker 切分逻辑，只是合成位置和传输方式不同。</p>
+</div>
+
+<table>
+<tr><th>维度</th><th>通道A-1：MIDI事件流</th><th>通道A-2：PCM音频流</th><th>通道B：桌面版</th></tr>
+<tr><td><strong>定位</strong></td><td>远程部署·轻量</td><td>远程部署·高质量</td><td>本地桌面</td></tr>
+<tr><td><strong>合成位置</strong></td><td>浏览器 Tone.js</td><td>服务器 FluidSynth</td><td>本地 Tone.js/FluidSynth</td></tr>
+<tr><td><strong>传输内容</strong></td><td>MIDI事件 JSON（极小）</td><td>PCM binary（~176KB/s）</td><td>本地 IPC/直接播放</td></tr>
+<tr><td><strong>延迟</strong></td><td>⚠️ SSH隧道，合成在浏览器</td><td>⚠️ SSH隧道+服务端合成</td><td>✅ 趋近零延迟</td></tr>
+<tr><td><strong>音质</strong></td><td>✅ Salamander采样（已验证可接受）</td><td>取决于SoundFont（可升级）</td><td>✅ 可用大SoundFont</td></tr>
+<tr><td><strong>服务器负担</strong></td><td>✅ 几乎为零</td><td>⚠️ +200MB内存+CPU</td><td>✅ 无</td></tr>
+<tr><td><strong>已验证</strong></td><td>✅ 昨晚验证可用</td><td>❌ 待实现</td><td>❌ 待实现</td></tr>
+<tr><td><strong>适用场景</strong></td><td>远程访问·带宽受限</td><td>远程访问·音质优先</td><td>日常本地使用</td></tr>
+</table>
+
+<div class="box box-green">
+<p><strong>结论：三方案并行实现，对比验收后再取舍</strong></p>
+<ol>
+<li><strong>通道A-1（MIDI事件流）</strong>——昨晚已验证可用。轻量，服务器零负担，带宽极小。加 PhraseChunker 升级为乐句级流式即可。</li>
+<li><strong>通道A-2（PCM音频流）</strong>——待实现。服务端 FluidSynth 合成，可换 SoundFont 提升音质。代价是服务器负担和带宽。</li>
+<li><strong>通道B（桌面版）</strong>——待实现。本机合成本机播放，零延迟，复用 Hermes Desktop 音频基础设施。</li>
+<li><strong>共享层</strong>——大脑（LLM 诠释）、PhraseChunker（三层乐句切分）、MIDI 事件格式，三个方案完全共用。差异仅在合成位置和传输方式。</li>
+</ol>
+<p><strong>验收维度：音质、延迟、带宽、服务器负担、稳定性。对比后保留最优方案，不提前砍。</strong></p>
+</div>
+
+<div class="divider"></div>
+
+<!-- ==================== 路线 ==================== -->
+<h2 id="roadmap">6. 实施路线</h2>
+
+<div class="box box-blue">
+<p><strong>路线说明：三方案并行开发，共享 PhraseChunker 和大脑层。验收后取舍。</strong></p>
+</div>
+
+<h3>Phase 1: PhraseChunker 共享层（1-2天）</h3>
+<ul>
+<li>实现三层乐句切分：LLM 标记为主 + 休止间隙为辅 + 8小节硬上限兜底</li>
+<li>大脑输出 MIDI 事件时携带 <code>phrase_end</code> 标记</li>
+<li>切分逻辑独立模块，两个通道共用</li>
+</ul>
+
+<h3>Phase 2: 通道A-1 — MIDI 事件流优化（1天）</h3>
+<ul>
+<li>当前 WebSocket + Tone.js 已基本可用，音色可接受</li>
+<li>集成 PhraseChunker，从一次性推送改为<strong>按乐句流式推送</strong></li>
+<li>前端 Tone.js 逐乐句接收 MIDI 事件，按 <code>time_ms</code> 调度播放</li>
+<li>验证：远程浏览器通过 SSH 隧道听演奏，乐句间无断裂</li>
+</ul>
+
+<h3>Phase 3: 通道A-2 — PCM 音频流实现（2-3天）</h3>
+<ul>
+<li>服务端集成 FluidSynth + SoundFont</li>
+<li>PhraseChunker 切乐句 → FluidSynth 逐句渲染 PCM → WS binary 推送</li>
+<li>前端 AudioContext 边收 PCM 边调度播放（复用 <code>schedule(PCM)</code> 模式）</li>
+<li>验证：与 A-1 对比音质、延迟、带宽</li>
+</ul>
+
+<h3>Phase 4: 通道B — 桌面版 Tone.js 移植（1-2天）</h3>
+<ul>
+<li>把当前 <code>templates/index.html</code> 的 Tone.js 钢琴搬到 Electron renderer 的一个 panel 里</li>
+<li>MIDI 事件不再通过 HTTP API 推送，改用 Hermes 的 gateway WS 事件（<code>_emit</code>）</li>
+<li>LLM 工具调用的输出直接通过 WS 事件推给前端</li>
+<li>验证：在 Hermes Desktop 里弹一首曲子，不需要 SSH 隧道，零延迟</li>
+</ul>
+
+<h3>Phase 5: 通道B — FluidSynth PCM 流（3-5天，可选）</h3>
+<ul>
+<li>Electron main process 加载 FluidSynth</li>
+<li>MIDI 事件 → FluidSynth → PCM 块 → IPC → renderer AudioContext</li>
+<li>完全类比 TTS 的 <code>speak_stream_ws</code></li>
+<li>音质提升到 SoundFont 级别</li>
+</ul>
+
+<h3>Phase 6: Barge-in + 交互（2-3天）</h3>
+<ul>
+<li>通道B 复用 Hermes 0.20.0 的 <code>voice-barge-in.ts</code> VAD</li>
+<li>用户说话 → 中断演奏</li>
+<li>"弹忧伤一点" → LLM 调整下一乐句的诠释参数</li>
+<li>通道A-1/A-2 需自行实现简化版 barge-in（WS <code>stop</code> 指令）</li>
+</ul>
+
+<h3>Phase 7: 对比验收 + 远程优化（未来）</h3>
+<ul>
+<li><strong>对比验收</strong>：A-1 vs A-2 vs B，维度：音质、延迟、带宽、服务器负担、稳定性</li>
+<li>根据验收结果保留最优方案，淘汰劣势方案</li>
+<li>Opus 压缩降低 PCM 流带宽（如 A-2 保留）</li>
+<li>自适应码率：网络好推高质量，网络差推低质量</li>
+<li>手机浏览器适配</li>
+</ul>
+
+<div class="divider"></div>
+
+<h2>附录：当前代码问题清单</h2>
+
+<table>
+<tr><th>问题</th><th>根因</th><th>影响</th><th>修复</th></tr>
+<tr><td>键盘全亮无声音</td><td><code>play_events</code> 只推 note_on，无 note_off；前端不处理 duration_ms</td><td>所有音符同时触发不释放</td><td>✅ 已修复：前端加 setTimeout 自动释放</td></tr>
+<tr><td>AudioContext 未解锁</td><td>页面加载时 <code>Tone.start()</code> 无用户手势</td><td>键盘亮但无声</td><td>✅ 已修复：需点测试按钮解锁</td></tr>
+<tr><td>左手节奏乱</td><td>homr 识别精度不够</td><td>左手音符/时值不准确</td><td>需 OMR 改进或手动修正</td></tr>
+<tr><td>伪流式</td><td><code>play_events</code> 一次性推送 / <code>feed_phrase</code> 分段推送</td><td>不是"一条流"的体验</td><td>本文方案：改为 PCM 流式</td></tr>
+<tr><td>SSH 隧道延迟</td><td>服务器在远程，浏览器通过 SSH 隧道访问</td><td>WS 延迟 + 复杂度</td><td>桌面版消除此问题</td></tr>
+</table>
+
+<div class="box" style="margin-top: 2rem; text-align: center; border-color: #30363d;">
+<p class="badge">露娜 🌙 · 2026-08-09 · v2.4 LLM 流式输出 + 乐句切分 + 三方案并行</p>
+</div>
+
+</body>
+</html>

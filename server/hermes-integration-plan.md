@@ -19,6 +19,66 @@ LLM（露娜）:
                                      ↑ 流水线并行，不断流
 ```
 
+## 真流式方案（2026-08-16 架构规划，未实现）
+
+> 本节记录 2026-08-16 架构讨论结论。核心澄清：当前「逐乐句推送」实为**模拟流式**，不是真流式。
+
+### 背景：为什么逐乐句推送是模拟流式
+
+理想真流式 = LLM 流式输出，边生成每句 personality 边立即 push（"自己在流里分段 push"）。
+
+Hermes 工具调用是**批量执行**——等 LLM 生成完整个 turn 的所有 tool_calls，`agent/conversation_loop.py` 才调 `_execute_tool_calls` 统一 dispatch，不存在"流式工具执行"。所以当前只能退而求其次，用"逐句调 `piano_stream_push` 工具"来模拟流式（保留了"每句实时生成"的灵魂，但每次 push 都要等一次 LLM 工具调用往返）。
+
+### 真流式的本质：参照桌面版 TTS 的 SentenceChunker
+
+桌面版 TTS 的真流式，核心是 `tools/tts_streaming.py` 的 `SentenceChunker`——"消费 LLM token delta 的增量切句器"：
+
+```
+LLM 流式 token delta → SentenceChunker.feed(delta) → 切出完整句 → 立即合成播放
+```
+
+钢琴照抄，同构一个 PersonalityChunker：
+
+```
+LLM 流式 token delta → PersonalityChunker.feed(delta) → 切出完整一句 → 立即 push
+```
+
+区别仅把切句边界从"句子标点"换成"JSON 对象闭合"。
+
+### 飞书 gateway 已有流式基础设施
+
+`gateway/run.py` 的 `_stream_delta_cb` 已是 tee 结构（`_stream_consumer` 显示 + `_stts_consumer_ref` 流式 TTS，见 #60671）。加第三路 tee 给钢琴消费者即可，**不需要桌面版、不需要换平台**。
+
+**备选接入方式（更优，零 gateway 改动）**：官方 upstream 已内置 `on_stream_delta` / `on_stream_start` / `on_stream_end` 插件流式 hook（`agent/plugin_stream_hooks.py` 分发，`run_agent.py:_fire_stream_delta` 触发，`delta` 为归一化流式文本）。钢琴房插件 `ctx.register_hook("on_stream_delta", on_delta)` 即可消费流式 delta，喂 PersonalityChunker 切句 push，与 TTS 的 `SentenceChunker` 同构，零本地补丁、零 update 冲突。
+
+前提：本地需 `hermes update` 到最新（2026-08-16 本地落后 upstream 1392 个 commit，该 hook 尚未合入本地）。注意 `on_stream_delta` 是 Observer（观察流式 delta、不拦截显示），personality JSON 流会照常显示给用户，需在协议/显示层另行处理「不糊脸」。
+
+### 两种实现模式
+
+| | 模式一（标准，首选） | 模式二（保底/退化） |
+|---|---|---|
+| events 在哪 | LLM 流式输出里 | parse 阶段缓存到钢琴房服务端 |
+| LLM 流式输出 | 每句 events + personality | 每句 personality + phrase_index |
+| 谁断句 | LLM（读谱理解乐句，输出时自然分段） | parse（确定性规则） |
+| push 动作 | 消费者照单组装 | 消费者转发 index+personality，服务端从缓存取 events 组装 |
+| 断流风险 | 高（events 撑大 output） | 低（output 只有 personality） |
+| 选用时机 | 首选（最标准，LLM 责任最重） | 模式一断流时退化 |
+
+两者共同点：**都走流式、都不调工具**——push 是消费者脚本内部 HTTP，不经过 Hermes 工具层，消除"多轮 LLM API 调用 + 工具调用"双重开销。
+
+### 格式保证：协议 + 容错（替代工具 schema）
+
+- 调工具时：参数受 JSON schema 硬约束，格式错就报错重试。
+- 不调工具后：主 agent 流式输出是自由文本，格式保证换成两层：
+  1. **协议（软约束）**：SKILL.md 写死输出协议（JSONL、每句一个对象、字段名固定）。
+  2. **消费者容错（兜底）**：best-effort 解析，单句格式错跳过/套默认值，不影响整条流（参考 `_extract_json_object` 的 loose scan）。
+- 流式场景下单句容错比"报错重试"更鲁棒——一次格式抖动只丢一句音符，不会让整个演奏停下来重来。
+
+### 永久否决的方向（勿再提）
+
+- **预生成**（先算完再播）：点播机，违背实时流式，首启延迟不可接受。已多次否决。
+- **服务端调 LLM**：personality 不是露娜生成的，失去"露娜在弹琴"的灵魂。
+
 ## 为什么是真流式
 
 | | 点歌机 | 伪流式 | 本方案 |
@@ -168,6 +228,18 @@ personality 由 LLM 显式输出，工具负责融合。LLM 对 personality 有�
 - 不管桌面版（单独应用，独立设计）
 
 ## 变更记录
+
+### 2026-08-16：真流式方案架构规划（未实现）
+
+经架构讨论确认：「逐乐句推送」实为**模拟流式**——Hermes 工具调用是批量执行（等整个 turn 的 tool_calls 生成完才 dispatch），不存在流式工具执行，故逐句调工具只是退而求其次。真流式的方向是参照桌面版 TTS 的 `SentenceChunker`（流式文本 + 消费者分段 push），飞书 gateway 已有流式 tee 基础设施（`_stream_delta_cb`），加第三路消费者即可，不需要桌面版。
+
+两种实现模式：模式一（LLM 流式吐 events+personality，自己分段）、模式二（parse 断句+缓存服务端，LLM 流式吐 personality+index）。都走流式、都不调工具；格式保证从工具 schema 硬约束换成「协议 + 消费者容错」。
+
+接入方式：官方 upstream 已内置 `on_stream_delta` 插件流式 hook（`agent/plugin_stream_hooks.py`），插件注册即消费流式 delta，无需改 gateway 源码；本地需 `hermes update` 到最新（2026-08-16 落后 1392 commit）。注意 `on_stream_delta` 是 Observer 不拦截显示，JSON 糊脸问题需另行处理。
+
+永久否决：预生成（点播机）、服务端调 LLM（非露娜）。
+
+详见 [真流式方案](#真流式方案2026-08-16-架构规划未实现)。
 
 ### 2026-08-09：前端音频修复
 

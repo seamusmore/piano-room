@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.venv/
+oemer_venv/
+
+# CodeGraph
+.codegraph/
+
+# Audio samples (too large for git)
+static/samples/
+
+# MIDI presets (binary, optional)
+presets/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
